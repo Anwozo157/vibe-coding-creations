@@ -15,6 +15,7 @@
   color-scheme:dark;
 }
 html,body{background:var(--navy);color:var(--ink)}
+[hidden]{display:none!important}
 body{font-family:var(--body);font-size:15px;line-height:1.5;
   background:radial-gradient(1200px 700px at 30% -10%,#123a78 0%,transparent 60%),radial-gradient(900px 600px at 100% 100%,#0b2a5a 0%,transparent 55%),var(--navy);
   min-height:100vh}
@@ -194,9 +195,8 @@ function setButtons(a,p,b){ $('attack').disabled=!a; $('panic').disabled=!p; $('
 /* ================= 3D scene ================= */
 const stage=$('stage');
 let renderer=null, scene, camera, shieldMat, ringMat, ripples=[], sparks=[];
-const hasThree = typeof THREE !== 'undefined';
-if(hasThree){ try{ renderer=new THREE.WebGLRenderer({antialias:true,alpha:true}); }catch(e){ renderer=null; } }
-if(!renderer){ const d=document.createElement('div'); d.className='nogl'; d.textContent='The 3D view could not load here. Every control on the right still runs the full demo.'; stage.appendChild(d); }
+const stageMsg=document.createElement('div'); stageMsg.className='nogl'; stageMsg.textContent='Loading the 3D view…'; stage.appendChild(stageMsg);
+function no3D(){ stageMsg.textContent='The 3D view could not load here. Every control on the right still runs the full demo.'; }
 
 function tileCanvas(acc){
   const c=acc.canvas||(acc.canvas=document.createElement('canvas')); c.width=512; c.height=300;
@@ -256,12 +256,13 @@ function buildScene(){
 function buildTiles(){
   accounts.forEach((a,i)=>{
     tileCanvas(a);
-    if(!renderer) return;
+    if(!renderer || a.mesh) return;
     a.tex=new THREE.CanvasTexture(a.canvas); a.tex.encoding=THREE.sRGBEncoding; a.tex.anisotropy=4;
     a.mesh=new THREE.Mesh(new THREE.PlaneGeometry(1.5,.88),new THREE.MeshBasicMaterial({map:a.tex,transparent:true,depthWrite:false}));
     a.angle=i/accounts.length*Math.PI*2; a.mesh.renderOrder=2;
     a.bubble=new THREE.Mesh(new THREE.SphereGeometry(.95,40,24),new THREE.MeshBasicMaterial({color:0xf2ae55,transparent:true,opacity:0,depthWrite:false}));
-    a.bubbleTarget=0; a.bubbleColor=new THREE.Color(0xf2ae55);
+    a.bubbleTarget=a.status==='threat'?.22:a.status==='locked'?.16:0;
+    a.bubbleColor=new THREE.Color(a.status==='locked'?0x8cc4ff:0xf2ae55);
     scene.add(a.mesh); scene.add(a.bubble);
   });
 }
@@ -445,12 +446,29 @@ $('play').onclick=async()=>{
 };
 
 /* ================= boot ================= */
-if(renderer){
-  tint={cur:new THREE.Color(0x1d56b0),target:new THREE.Color(0x1d56b0)}; origin=new THREE.Vector3(0,0,0);
-  buildScene(); new ResizeObserver(resize).observe(stage);
-}
 sim.reset();
-if(renderer){ resize(); requestAnimationFrame(frame); }
+
+// Load the 3D engine ourselves so the shield starts whenever it arrives,
+// and the panel works even if it never does.
+function start3D(){
+  try{ renderer=new THREE.WebGLRenderer({antialias:true,alpha:true}); }catch(e){ renderer=null; }
+  if(!renderer) return no3D();
+  stageMsg.remove();
+  tint={cur:new THREE.Color(phase==='attack'?0x6b4a1a:0x1d56b0),target:new THREE.Color(phase==='attack'?0x6b4a1a:0x1d56b0)};
+  origin=new THREE.Vector3(0,0,0);
+  buildScene(); buildTiles();
+  if(phase==='bridged') ringMat.opacity=.65;
+  new ResizeObserver(resize).observe(stage); resize(); last=performance.now(); requestAnimationFrame(frame);
+}
+if(typeof THREE!=='undefined') start3D();
+else {
+  const s=document.createElement('script');
+  s.src='https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
+  s.onload=()=>{ if(!renderer) start3D(); };
+  s.onerror=no3D;
+  setTimeout(()=>{ if(!renderer) no3D(); },12000);
+  document.head.appendChild(s);
+}
 if(document.fonts && document.fonts.ready) document.fonts.ready.then(()=>accounts.forEach(tileCanvas));
 
 if(params.has('live')){
