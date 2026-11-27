@@ -3,18 +3,22 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"harborline/sentinel/internal/alerts"
 	"harborline/sentinel/internal/detect"
+	"harborline/sentinel/internal/ledger"
+	"harborline/sentinel/internal/posture"
 	"harborline/sentinel/internal/scenario"
 	"harborline/sentinel/internal/signal"
 	"harborline/sentinel/internal/store"
@@ -25,9 +29,11 @@ type Server struct {
 	Proc        *detect.Processor
 	Store       store.Store
 	Hub         *alerts.Hub
+	Ledger      *ledger.Ledger
 	Log         *slog.Logger
-	AllowOrigin string // CORS origin for the browser demo; empty disables CORS
+	AllowOrigin string // CORS origin for the browser app; empty disables CORS
 	DemoEnabled bool   // exposes /v1/demo/* routes
+	APIKey      string // when set, every /v1 route needs it (Bearer header, or ?key= for streams)
 	Heartbeat   time.Duration
 
 	mu      sync.Mutex
@@ -47,16 +53,24 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/signals", s.postSignal)
+	mux.HandleFunc("POST /v1/precheck", s.precheck)
 	mux.HandleFunc("GET /v1/users/{user}/stream", s.stream)
 	mux.HandleFunc("GET /v1/users/{user}/events", s.events)
 	mux.HandleFunc("GET /v1/users/{user}/accounts", s.accounts)
+	mux.HandleFunc("GET /v1/users/{user}/posture", s.posture)
+	mux.HandleFunc("POST /v1/users/{user}/guardian", s.setGuardian)
+	mux.HandleFunc("POST /v1/users/{user}/addresses", s.saveAddress)
 	mux.HandleFunc("POST /v1/users/{user}/panic", s.panic)
 	mux.HandleFunc("POST /v1/users/{user}/bridge", s.bridge)
+	mux.HandleFunc("POST /v1/holds/{id}/decision", s.holdDecision)
+	mux.HandleFunc("GET /v1/audit", s.audit)
+	mux.HandleFunc("GET /v1/audit/verify", s.auditVerify)
 	if s.DemoEnabled {
 		mux.HandleFunc("POST /v1/demo/{user}/reset", s.demoReset)
-		mux.HandleFunc("POST /v1/demo/{user}/attack", s.demoAttack)
+		mux.HandleFunc("POST /v1/demo/{user}/scenario/{name}", s.demoScenario)
+		mux.HandleFunc("POST /v1/demo/{user}/attack", s.demoScenario) // kept for older demo pages
 	}
-	return s.cors(s.logged(mux))
+	return s.cors(s.logged(s.auth(mux)))
 }
 
 func (s *Server) postSignal(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +85,37 @@ func (s *Server) postSignal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, out)
+}
+
+// precheck is what a wallet extension or exchange calls before it lets a
+// signature or withdrawal go through. It answers synchronously with the
+// decision and a plain-English explanation to show the customer.
+func (s *Server) precheck(w http.ResponseWriter, r *http.Request) {
+	var sig signal.Signal
+	if err := decode(w, r, &sig); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	switch sig.Type {
+	case signal.WalletSignature, signal.CryptoWithdrawal, signal.AddressAdded, signal.Transfer:
+	default:
+		writeErr(w, http.StatusUnprocessableEntity, fmt.Errorf("precheck takes wallet_signature, crypto_withdrawal, address_added or transfer, not %q", sig.Type))
+		return
+	}
+	out, err := s.Proc.Process(r.Context(), sig)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	reasons := make([]string, 0, len(out.Findings))
+	for _, f := range out.Findings {
+		reasons = append(reasons, f.Reason)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proceed":  out.Decision.Action == detect.Allow || out.Decision.Action == detect.Warn,
+		"decision": out.Decision,
+		"reasons":  reasons,
+	})
 }
 
 // stream sends the customer's events as Server-Sent Events. SSE is one-way,
@@ -123,6 +168,46 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": s.Store.Accounts(r.PathValue("user"))})
 }
 
+func (s *Server) posture(w http.ResponseWriter, r *http.Request) {
+	user := r.PathValue("user")
+	now := time.Now().UTC()
+	p := posture.Assess(now, s.Store.Recent(user, now.Add(-posture.Window)))
+	writeJSON(w, http.StatusOK, map[string]any{"posture": p, "description": p.Describe()})
+}
+
+func (s *Server) setGuardian(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		writeErr(w, http.StatusUnprocessableEntity, errors.New("name is required"))
+		return
+	}
+	s.Store.SetGuardian(r.PathValue("user"), strings.TrimSpace(body.Name))
+	writeJSON(w, http.StatusOK, map[string]string{"guardian": strings.TrimSpace(body.Name)})
+}
+
+func (s *Server) saveAddress(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Address string `json:"address"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(strings.TrimSpace(body.Address)) < 12 {
+		writeErr(w, http.StatusUnprocessableEntity, errors.New("address looks too short"))
+		return
+	}
+	user := r.PathValue("user")
+	s.Store.SaveAddress(user, strings.TrimSpace(body.Address))
+	writeJSON(w, http.StatusOK, map[string]any{"saved": s.Store.SavedAddresses(user)})
+}
+
 func (s *Server) panic(w http.ResponseWriter, r *http.Request) {
 	res, err := s.Proc.Panic(r.Context(), r.PathValue("user"))
 	if errors.Is(err, detect.ErrNoAccounts) {
@@ -152,6 +237,38 @@ func (s *Server) bridge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
+func (s *Server) holdDecision(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Release bool   `json:"release"`
+		By      string `json:"by"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	h, err := s.Proc.ResolveHold(r.Context(), r.PathValue("id"), body.Release, strings.TrimSpace(body.By))
+	switch {
+	case errors.Is(err, detect.ErrHoldDecided):
+		writeErr(w, http.StatusConflict, err)
+	case err != nil:
+		writeErr(w, http.StatusNotFound, err)
+	default:
+		writeJSON(w, http.StatusOK, h)
+	}
+}
+
+func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": s.Ledger.Entries(r.URL.Query().Get("user"), limit)})
+}
+
+func (s *Server) auditVerify(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.Ledger.Verify())
+}
+
 func (s *Server) stopScenario(user string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -165,18 +282,26 @@ func (s *Server) demoReset(w http.ResponseWriter, r *http.Request) {
 	user := r.PathValue("user")
 	s.stopScenario(user)
 	s.Store.Reset(user)
-	if err := scenario.Link(r.Context(), s.Proc, user); err != nil {
+	if err := scenario.Link(r.Context(), s.Proc, s.Store, user); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"accounts": s.Store.Accounts(user)})
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": s.Store.Accounts(user), "guardian": s.Store.Guardian(user)})
 }
 
-func (s *Server) demoAttack(w http.ResponseWriter, r *http.Request) {
-	user := r.PathValue("user")
+func (s *Server) demoScenario(w http.ResponseWriter, r *http.Request) {
+	user, name := r.PathValue("user"), r.PathValue("name")
+	if name == "" {
+		name = "takeover"
+	}
+	steps, err := scenario.Build(name, user)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
 	s.stopScenario(user)
 	if len(s.Store.Accounts(user)) == 0 {
-		if err := scenario.Link(r.Context(), s.Proc, user); err != nil {
+		if err := scenario.Link(r.Context(), s.Proc, s.Store, user); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -187,14 +312,35 @@ func (s *Server) demoAttack(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	go func() {
 		defer s.stopScenario(user)
-		if err := scenario.Run(ctx, s.Proc, scenario.AccountTakeover(user)); err != nil && !errors.Is(err, context.Canceled) {
-			s.Log.Error("scenario failed", "user", user, "err", err)
+		if err := scenario.Run(ctx, s.Proc, steps); err != nil && !errors.Is(err, context.Canceled) {
+			s.Log.Error("scenario failed", "user", user, "scenario", name, "err", err)
 		}
 	}()
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "attack started", "user": user})
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "scenario started", "scenario": name, "user": user})
 }
 
-// --- helpers ---
+// --- middleware and helpers ---
+
+// auth requires the API key on /v1 routes when one is configured. Browsers
+// cannot set headers on EventSource, so streams may pass it as ?key=.
+// Demo routes stay open only when no key is set.
+func (s *Server) auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.APIKey == "" || !strings.HasPrefix(r.URL.Path, "/v1/") || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if got == "" && strings.HasSuffix(r.URL.Path, "/stream") {
+			got = r.URL.Query().Get("key")
+		}
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.APIKey)) != 1 {
+			writeErr(w, http.StatusUnauthorized, errors.New("missing or wrong API key"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
@@ -224,7 +370,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", s.AllowOrigin)
 			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Content-Type")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return

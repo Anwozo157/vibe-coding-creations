@@ -44,7 +44,7 @@ func (Heuristic) Score(_ context.Context, s signal.Signal, history []signal.Sign
 		}
 	}
 	// Recent precursors raise the stakes on any money movement.
-	if s.Type == signal.Transfer {
+	if s.Type.Outbound() || s.Type == signal.WalletSignature || s.Type == signal.AddressAdded {
 		for _, h := range history {
 			if s.At.Sub(h.At) <= time.Hour && !h.At.After(s.At) &&
 				(h.Type == signal.SIMSwap || h.Type == signal.DeviceChange || h.Type == signal.ContactChange) {

@@ -6,6 +6,7 @@ package store
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 type Account struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
+	Rail     string    `json:"rail,omitempty"`
 	Locked   bool      `json:"locked"`
 	LockedAt time.Time `json:"locked_at,omitzero"`
 }
@@ -32,8 +34,32 @@ type Case struct {
 	TriggerEventID string    `json:"trigger_event_id,omitempty"`
 }
 
+// Hold is a cooling-off pause on an outbound crypto move while the customer's
+// trusted contact confirms it.
+type Hold struct {
+	ID          string    `json:"id"`
+	UserID      string    `json:"user_id"`
+	SignalID    string    `json:"signal_id"`
+	AccountName string    `json:"account_name,omitempty"`
+	Asset       string    `json:"asset,omitempty"`
+	ToAddress   string    `json:"to_address,omitempty"`
+	AmountCents int64     `json:"amount_cents"`
+	Status      string    `json:"status"` // pending, released, cancelled
+	Guardian    string    `json:"guardian,omitempty"`
+	Until       time.Time `json:"until"`
+	DecidedBy   string    `json:"decided_by,omitempty"`
+	Reasons     []string  `json:"reasons,omitempty"`
+}
+
 // Store is the persistence contract.
 type Store interface {
+	SaveAddress(userID, addr string)
+	SavedAddresses(userID string) []string
+	SetGuardian(userID, name string)
+	Guardian(userID string) string
+	AddHold(h Hold) Hold
+	GetHold(id string) (Hold, bool)
+	UpdateHold(h Hold) error
 	AddSignal(s signal.Signal)
 	Recent(userID string, since time.Time) []signal.Signal
 	AddEvent(e alerts.Event)
@@ -55,12 +81,17 @@ type Memory struct {
 	accounts map[string]map[string]*Account
 	cases    map[string][]Case
 	caseSeq  int
+	saved    map[string][]string
+	guardian map[string]string
+	holds    map[string]Hold
+	holdSeq  int
 }
 
 // NewMemory keeps up to perUser signals and events per customer.
 func NewMemory(perUser int) *Memory {
 	return &Memory{perUser: perUser, signals: map[string][]signal.Signal{}, events: map[string][]alerts.Event{},
-		accounts: map[string]map[string]*Account{}, cases: map[string][]Case{}, caseSeq: 20416}
+		accounts: map[string]map[string]*Account{}, cases: map[string][]Case{}, caseSeq: 20416,
+		saved: map[string][]string{}, guardian: map[string]string{}, holds: map[string]Hold{}, holdSeq: 3100}
 }
 
 func trim[T any](xs []T, n int) []T {
@@ -85,6 +116,9 @@ func (m *Memory) AddSignal(s signal.Signal) {
 		}
 		if s.AccountName != "" {
 			a.Name = s.AccountName
+		}
+		if s.Rail != "" {
+			a.Rail = s.Rail
 		}
 	}
 }
@@ -184,4 +218,66 @@ func (m *Memory) Reset(userID string) {
 	delete(m.events, userID)
 	delete(m.accounts, userID)
 	delete(m.cases, userID)
+	delete(m.saved, userID)
+	delete(m.guardian, userID)
+	for id, h := range m.holds {
+		if h.UserID == userID {
+			delete(m.holds, id)
+		}
+	}
+}
+
+func (m *Memory) SaveAddress(userID, addr string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range m.saved[userID] {
+		if strings.EqualFold(a, addr) {
+			return
+		}
+	}
+	m.saved[userID] = append(m.saved[userID], addr)
+}
+
+func (m *Memory) SavedAddresses(userID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.saved[userID]...)
+}
+
+func (m *Memory) SetGuardian(userID, name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.guardian[userID] = name
+}
+
+func (m *Memory) Guardian(userID string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.guardian[userID]
+}
+
+func (m *Memory) AddHold(h Hold) Hold {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.holdSeq++
+	h.ID = fmt.Sprintf("HOLD-%d", m.holdSeq)
+	m.holds[h.ID] = h
+	return h
+}
+
+func (m *Memory) GetHold(id string) (Hold, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, ok := m.holds[id]
+	return h, ok
+}
+
+func (m *Memory) UpdateHold(h Hold) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.holds[h.ID]; !ok {
+		return fmt.Errorf("hold %s not found", h.ID)
+	}
+	m.holds[h.ID] = h
+	return nil
 }

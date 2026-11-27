@@ -19,6 +19,10 @@ const (
 	KindLockdown Kind = "lockdown" // an account was locked
 	KindCase     Kind = "case"     // a recovery case was opened or updated
 	KindBridge   Kind = "bridge"   // bridge funds were sent
+	KindBlock    Kind = "block"    // a wallet request or withdrawal was stopped before it happened
+	KindHold     Kind = "hold"     // an outbound move is paused for the trusted contact
+	KindRelease  Kind = "release"  // a hold was resolved (released or cancelled)
+	KindPosture  Kind = "posture"  // the customer's threat level changed
 )
 
 // Event is one line in the customer's live feed.
@@ -35,6 +39,14 @@ type Event struct {
 	Reasons     []string       `json:"reasons,omitempty"`
 	AmountCents int64          `json:"amount_cents,omitempty"`
 	CaseID      string         `json:"case_id,omitempty"`
+	HoldID      string         `json:"hold_id,omitempty"`
+	Posture     string         `json:"posture,omitempty"`
+	Intent      string         `json:"intent,omitempty"`        // plain-English decode of a wallet request
+	ToAddress   string         `json:"to_address,omitempty"`    // destination being checked
+	LookAlikeOf string         `json:"look_alike_of,omitempty"` // saved address it imitates
+	Guardian    string         `json:"guardian,omitempty"`
+	LedgerSeq   int64          `json:"ledger_seq,omitempty"`
+	LedgerHash  string         `json:"ledger_hash,omitempty"`
 	At          time.Time      `json:"at"`
 }
 

@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -99,5 +100,65 @@ func TestSeverityJSONRoundTrip(t *testing.T) {
 	var s Severity
 	if s.UnmarshalJSON([]byte(`"catastrophic"`)) == nil {
 		t.Fatal("unknown severity should error")
+	}
+}
+
+const (
+	savedAddr    = "0x7a3F5c1E9b2D4a8F6c0E1b3D5f7A9c2E4b6D9c21"
+	poisonedAddr = "0x7a3F0d9B2e6C8a1F4b7E3c5A9d2F6e8B1a4C9c21"
+	strangerAddr = "0xB41c8e2D6f0A3b9C7e5D1a4F8c2E6b0D3f9A7e55"
+)
+
+func crypto(id string, at time.Duration, cents int64, to string) signal.Signal {
+	return signal.Signal{ID: id, UserID: "u1", Type: signal.CryptoWithdrawal, At: t0.Add(at), AmountCents: cents, ToAddress: to, Asset: "USDT"}
+}
+
+func TestCryptoRules(t *testing.T) {
+	e := New(DefaultConfig())
+	ctx := func(h ...signal.Signal) Context { return Context{History: h, SavedAddresses: []string{savedAddr}} }
+	toExchange := signal.Signal{ID: "b", UserID: "u1", Type: signal.Transfer, At: t0, AmountCents: 980_000, PayeeType: signal.PayeeExchange}
+
+	cases := []struct {
+		name string
+		s    signal.Signal
+		c    Context
+		rule string
+		want bool
+	}{
+		{"cash-out chain: bank → exchange → new wallet", crypto("w", 40*time.Minute, 980_000, strangerAddr), ctx(toExchange), "cash_out_chain", true},
+		{"no chain to a saved address", crypto("w", 40*time.Minute, 980_000, savedAddr), ctx(toExchange), "cash_out_chain", false},
+		{"no chain after the window", crypto("w", 7*time.Hour, 980_000, strangerAddr), ctx(toExchange), "cash_out_chain", false},
+		{"no chain when the bank leg is small", crypto("w", time.Hour, 980_000, strangerAddr),
+			ctx(signal.Signal{ID: "b", Type: signal.Transfer, At: t0, AmountCents: 100_000, PayeeType: signal.PayeeExchange}), "cash_out_chain", false},
+		{"poisoned withdrawal", crypto("w", 0, 620_000, poisonedAddr), ctx(), "address_poisoning", true},
+		{"poisoned address being saved", signal.Signal{ID: "a", UserID: "u1", Type: signal.AddressAdded, At: t0, ToAddress: poisonedAddr}, ctx(), "address_poisoning", true},
+		{"new address is medium", crypto("w", 0, 150_000, strangerAddr), ctx(), "new_address_withdrawal", true},
+		{"small new address is fine", crypto("w", 0, 5_000, strangerAddr), ctx(), "new_address_withdrawal", false},
+		{"SIM swap then crypto out", crypto("w", time.Hour, 5_000, savedAddr), ctx(sig("s", signal.SIMSwap, 0, 0)), "sim_swap_then_crypto", true},
+		{"SIM swap then new address saved", signal.Signal{ID: "a", UserID: "u1", Type: signal.AddressAdded, At: t0.Add(time.Hour), ToAddress: strangerAddr},
+			ctx(sig("s", signal.SIMSwap, 0, 0)), "sim_swap_then_address", true},
+		{"crypto ATM payment", signal.Signal{ID: "t", UserID: "u1", Type: signal.Transfer, At: t0, AmountCents: 200_000, PayeeType: signal.PayeeCryptoATM}, ctx(), "crypto_atm_payment", true},
+		{"unlimited permit2 is a drainer", signal.Signal{ID: "x", UserID: "u1", Type: signal.WalletSignature, At: t0, Method: signal.MethodPermit2,
+			Spender: strangerAddr, Asset: "USDC", Unlimited: true}, ctx(), "drainer_signature", true},
+		{"capped approve is only low", signal.Signal{ID: "x", UserID: "u1", Type: signal.WalletSignature, At: t0, Method: signal.MethodApprove,
+			Spender: strangerAddr, Asset: "USDC", AmountCents: 1000}, ctx(), "limited_approval", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fs := e.EvaluateContext(c.s, c.c)
+			if Has(fs, c.rule) != c.want {
+				t.Fatalf("rule %s fired=%v, want %v; findings %+v", c.rule, !c.want, c.want, fs)
+			}
+		})
+	}
+}
+
+func TestPoisoningIsHighAndExplainsTheDifference(t *testing.T) {
+	fs := New(DefaultConfig()).EvaluateContext(crypto("w", 0, 620_000, poisonedAddr), Context{SavedAddresses: []string{savedAddr}})
+	if Highest(fs) != High || !strings.Contains(fs[0].Reason, "characters in the middle are different") {
+		t.Fatalf("got %+v", fs)
+	}
+	if Has(fs, "new_address_withdrawal") {
+		t.Fatal("poisoning should replace the generic new-address finding")
 	}
 }

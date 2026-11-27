@@ -1,9 +1,10 @@
 // Package detect is the pipeline every signal goes through, whatever door it
 // came in by (HTTP today, Kafka in production):
 //
-//	store → rules → score → decide → publish
+//	posture → rules → score → decide → record (ledger) → publish
 //
-// It also runs the customer's actions: the panic button and bridge funds.
+// It also runs the customer's actions: the panic button, bridge funds,
+// cooling-off holds with a trusted contact, and the silent duress lockdown.
 package detect
 
 import (
@@ -16,15 +17,31 @@ import (
 	"time"
 
 	"harborline/sentinel/internal/alerts"
+	"harborline/sentinel/internal/chain"
+	"harborline/sentinel/internal/ledger"
+	"harborline/sentinel/internal/posture"
 	"harborline/sentinel/internal/rules"
 	"harborline/sentinel/internal/scoring"
 	"harborline/sentinel/internal/signal"
 	"harborline/sentinel/internal/store"
 )
 
-// Freezer locks an account at the provider (card network or partner bank).
-// Harborline can freeze cards and partner accounts; it cannot stop a transfer
-// already sent from another bank, which is why disputes and bridge funds exist.
+// Action is what Sentinel decided to do about a signal.
+type Action string
+
+const (
+	Allow    Action = "allow"    // nothing to see
+	Warn     Action = "warn"     // tell the customer, let it proceed
+	Alert    Action = "alert"    // urgent alert; the customer can hit the panic button
+	Block    Action = "block"    // stopped before it happened (wallet request, poisoned address)
+	Hold     Action = "hold"     // paused for the trusted contact (cooling-off)
+	Lockdown Action = "lockdown" // every account locked
+)
+
+// Freezer locks an account at the provider: card network, partner bank,
+// exchange (withdrawal freeze) or wallet (revoke approvals). Harborline cannot
+// stop a transfer already sent from another bank; disputes and bridge funds
+// cover that gap.
 type Freezer interface {
 	Freeze(ctx context.Context, userID string, acct store.Account) error
 }
@@ -39,11 +56,26 @@ func (f LogFreezer) Freeze(_ context.Context, userID string, a store.Account) er
 	return nil
 }
 
-// Outcome is what happened to one signal.
+// Decision is Sentinel's verdict on one signal.
+type Decision struct {
+	Action      Action  `json:"action"`
+	Explanation string  `json:"explanation"`
+	Intent      string  `json:"intent,omitempty"`
+	LookAlikeOf string  `json:"look_alike_of,omitempty"`
+	HoldID      string  `json:"hold_id,omitempty"`
+	LedgerSeq   int64   `json:"ledger_seq"`
+	LedgerHash  string  `json:"ledger_hash"`
+	Posture     string  `json:"posture"`
+	Risk        float64 `json:"risk"`
+}
+
+// Outcome is everything that happened to one signal.
 type Outcome struct {
 	Signal   signal.Signal   `json:"signal"`
 	Findings []rules.Finding `json:"findings"`
 	Score    scoring.Result  `json:"score"`
+	Posture  posture.Posture `json:"posture"`
+	Decision Decision        `json:"decision"`
 	Alerted  bool            `json:"alerted"`
 	Event    *alerts.Event   `json:"alert,omitempty"`
 }
@@ -55,12 +87,21 @@ type Processor struct {
 	Store     store.Store
 	Pub       alerts.Publisher
 	Freezer   Freezer
+	Ledger    *ledger.Ledger
 	Log       *slog.Logger
 	Now       func() time.Time
-	AlertRisk float64 // a score at or above this alerts even if no rule is high
+	AlertRisk float64       // a score at or above this alerts even if no rule is high
+	HoldFor   time.Duration // cooling-off length; default 24h
 }
 
-var ErrNoAccounts = errors.New("no linked accounts to lock yet")
+var (
+	ErrNoAccounts  = errors.New("no linked accounts to lock yet")
+	ErrHoldDecided = errors.New("this hold was already decided")
+)
+
+// OpsChannel is where events go that must not appear on the customer's own
+// screen (for example during a duress lockdown, when someone may be watching it).
+func OpsChannel(userID string) string { return "ops:" + userID }
 
 func NewID(prefix string) string {
 	b := make([]byte, 6)
@@ -87,6 +128,30 @@ func (p *Processor) emit(e alerts.Event) alerts.Event {
 	return e
 }
 
+func (p *Processor) record(e ledger.Entry) ledger.Entry {
+	e.RulesVersion = rules.Version
+	if e.At.IsZero() {
+		e.At = p.now()
+	}
+	return p.Ledger.Append(e)
+}
+
+func ruleNames(fs []rules.Finding) []string {
+	out := make([]string, 0, len(fs))
+	for _, f := range fs {
+		out = append(out, f.Rule)
+	}
+	return out
+}
+
+func reasons(fs []rules.Finding) []string {
+	out := make([]string, 0, len(fs))
+	for _, f := range fs {
+		out = append(out, f.Reason)
+	}
+	return out
+}
+
 // Process runs one signal through the pipeline.
 func (p *Processor) Process(ctx context.Context, s signal.Signal) (Outcome, error) {
 	if err := s.Validate(); err != nil {
@@ -98,41 +163,202 @@ func (p *Processor) Process(ctx context.Context, s signal.Signal) (Outcome, erro
 	if s.At.IsZero() {
 		s.At = p.now()
 	}
-	history := p.Store.Recent(s.UserID, s.At.Add(-p.Rules.MaxWindow()))
+	window := p.Rules.MaxWindow()
+	if posture.Window > window {
+		window = posture.Window
+	}
+	history := p.Store.Recent(s.UserID, s.At.Add(-window))
+	before := posture.Assess(s.At, history)
 	p.Store.AddSignal(s)
+	after := posture.Assess(s.At, append(history, s))
 
-	findings := p.Rules.Evaluate(s, history)
+	if s.Type == signal.Duress {
+		return p.duress(ctx, s, after)
+	}
+
+	saved := p.Store.SavedAddresses(s.UserID)
+	findings := p.Rules.EvaluateContext(s, rules.Context{History: history, SavedAddresses: saved})
+
+	// One threat level across every rail: while it is raised, a medium
+	// finding on anything that moves or exposes money is treated as high.
+	movesMoney := s.Type.Outbound() || s.Type == signal.AddressAdded || s.Type == signal.WalletSignature
+	if movesMoney && after.Level >= posture.Elevated && rules.Highest(findings) == rules.Medium {
+		findings = append([]rules.Finding{{Rule: "posture_escalation", Severity: rules.High, Reason: after.Describe()}}, findings...)
+	}
+
 	score, err := p.Scorer.Score(ctx, s, history, findings)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("score: %w", err)
 	}
-	out := Outcome{Signal: s, Findings: findings, Score: score}
-
 	sev := rules.Highest(findings)
-	p.emit(alerts.Event{Kind: alerts.KindSignal, UserID: s.UserID, AccountID: s.AccountID, AccountName: s.AccountName,
-		SignalID: s.ID, Severity: sev, Title: s.Summary(), AmountCents: s.AmountCents, At: s.At})
-
-	if sev >= rules.Medium || score.Risk >= p.AlertRisk {
-		if sev < rules.High && score.Risk >= p.AlertRisk {
-			sev = rules.High
-		}
-		reasons := make([]string, 0, len(findings))
-		for _, f := range findings {
-			reasons = append(reasons, f.Reason)
-		}
-		title := "Heads up: " + s.Summary()
-		if sev == rules.High {
-			title = "Threat caught on " + nonEmpty(s.AccountName, "your account")
-			if s.Type != signal.Transfer {
-				title = "Possible account takeover in progress"
-			}
-		}
-		e := p.emit(alerts.Event{Kind: alerts.KindAlert, UserID: s.UserID, AccountID: s.AccountID, AccountName: s.AccountName,
-			SignalID: s.ID, Severity: sev, Risk: score.Risk, Title: title, Reasons: reasons, AmountCents: s.AmountCents})
-		out.Alerted, out.Event = true, &e
-		p.Log.Info("alert", "user", s.UserID, "severity", sev.String(), "risk", score.Risk, "model", score.Model)
+	if sev < rules.High && score.Risk >= p.AlertRisk && len(findings) > 0 {
+		sev = rules.High
 	}
+
+	out := Outcome{Signal: s, Findings: findings, Score: score, Posture: after}
+	d := Decision{Action: Allow, Posture: after.Level.String(), Risk: score.Risk, Explanation: "No warning signs."}
+	if s.Type == signal.WalletSignature {
+		d.Intent = chain.Decode(s).Summary
+	}
+	if s.ToAddress != "" {
+		if imp, ok := chain.FindImpersonated(s.ToAddress, saved); ok {
+			d.LookAlikeOf = imp
+		}
+	}
+	d.Action, d.Explanation = p.decide(s, findings, sev, after)
+
+	// Feed line for the observation itself.
+	p.emit(alerts.Event{Kind: alerts.KindSignal, UserID: s.UserID, AccountID: s.AccountID, AccountName: s.AccountName,
+		SignalID: s.ID, Severity: sev, Title: s.Summary(), AmountCents: s.AmountCents, ToAddress: s.ToAddress, At: s.At})
+
+	if after.Level > before.Level {
+		p.emit(alerts.Event{Kind: alerts.KindPosture, UserID: s.UserID, Posture: after.Level.String(),
+			Severity: rules.Medium, Title: after.Describe(), Reasons: after.Reasons})
+	}
+
+	// Record every decision, including "allow": an auditor needs the full picture.
+	entry := ledger.Entry{UserID: s.UserID, SignalID: s.ID, Action: string(d.Action), Severity: sev.String(),
+		Risk: score.Risk, Rules: ruleNames(findings), Model: score.Model, Detail: d.Explanation}
+
+	if d.Action == Hold {
+		g := p.Store.Guardian(s.UserID)
+		h := p.Store.AddHold(store.Hold{UserID: s.UserID, SignalID: s.ID, AccountName: s.AccountName, Asset: s.Asset,
+			ToAddress: s.ToAddress, AmountCents: s.AmountCents, Status: "pending", Guardian: g,
+			Until: s.At.Add(p.holdFor()), Reasons: reasons(findings)})
+		d.HoldID = h.ID
+		entry.Detail = fmt.Sprintf("%s Hold %s.", d.Explanation, h.ID)
+	}
+	rec := p.record(entry)
+	d.LedgerSeq, d.LedgerHash = rec.Seq, rec.Hash
+	out.Decision = d
+
+	if d.Action == Allow {
+		return out, nil
+	}
+	kind, title := alerts.KindAlert, ""
+	switch d.Action {
+	case Block:
+		kind, title = alerts.KindBlock, "Blocked before it happened"
+	case Hold:
+		kind, title = alerts.KindHold, "Paused: possible scam in progress"
+	case Alert:
+		title = alertTitle(s)
+	case Warn:
+		title = "Heads up: " + s.Summary()
+	}
+	e := p.emit(alerts.Event{Kind: kind, UserID: s.UserID, AccountID: s.AccountID, AccountName: s.AccountName,
+		SignalID: s.ID, Severity: sev, Risk: score.Risk, Title: title, Reasons: reasons(findings),
+		AmountCents: s.AmountCents, HoldID: d.HoldID, Intent: d.Intent, ToAddress: s.ToAddress,
+		LookAlikeOf: d.LookAlikeOf, Guardian: p.Store.Guardian(s.UserID), Posture: d.Posture,
+		LedgerSeq: rec.Seq, LedgerHash: rec.Hash})
+	out.Alerted, out.Event = true, &e
+	p.Log.Info("decision", "user", s.UserID, "action", d.Action, "severity", sev.String(), "risk", score.Risk, "rules", ruleNames(findings))
 	return out, nil
+}
+
+// decide maps findings to an action. The order matters: a poisoned address is
+// a mistake to stop outright; a cash-out with no takeover signs is usually the
+// customer being coached by a scammer, so it is paused for a second opinion
+// rather than blocked against their will.
+func (p *Processor) decide(s signal.Signal, fs []rules.Finding, sev rules.Severity, pst posture.Posture) (Action, string) {
+	takeover := pst.Level >= posture.Elevated
+	switch s.Type {
+	case signal.WalletSignature:
+		switch {
+		case sev >= rules.High:
+			return Block, "Wallet request blocked before signing. Nothing left the wallet."
+		case sev >= rules.Low:
+			return Warn, "Wallet request allowed with a warning."
+		}
+	case signal.AddressAdded:
+		if sev >= rules.High {
+			return Block, "New withdrawal address was not saved."
+		}
+	case signal.CryptoWithdrawal:
+		switch {
+		case rules.Has(fs, "address_poisoning"):
+			return Block, "Withdrawal stopped: the address only imitates a saved one."
+		case sev >= rules.High && takeover && !rules.Has(fs, "cash_out_chain"):
+			return Block, "Withdrawal stopped: account takeover signs are active."
+		case sev >= rules.High:
+			return Hold, "Withdrawal paused for the cooling-off period while the trusted contact confirms."
+		case sev == rules.Medium && pst.Level == posture.Critical:
+			return Hold, "Withdrawal paused because protection is at its highest level."
+		case sev == rules.Medium:
+			return Warn, "Withdrawal allowed with a warning."
+		}
+	case signal.Transfer:
+		switch {
+		case sev >= rules.High:
+			return Alert, "Transfer flagged. The customer was alerted and can lock everything."
+		case sev == rules.Medium:
+			return Warn, "Transfer allowed with a warning."
+		}
+	default:
+		if sev >= rules.Medium {
+			return Alert, "Warning sign recorded and the customer was alerted."
+		}
+	}
+	return Allow, "No warning signs."
+}
+
+func (p *Processor) holdFor() time.Duration {
+	if p.HoldFor > 0 {
+		return p.HoldFor
+	}
+	return 24 * time.Hour
+}
+
+// ResolveHold records the trusted contact's (or customer's) decision.
+func (p *Processor) ResolveHold(_ context.Context, id string, release bool, by string) (store.Hold, error) {
+	h, ok := p.Store.GetHold(id)
+	if !ok {
+		return store.Hold{}, fmt.Errorf("hold %s not found", id)
+	}
+	if h.Status != "pending" {
+		return h, ErrHoldDecided
+	}
+	h.Status, h.DecidedBy = "cancelled", by
+	title := fmt.Sprintf("%s declined the withdrawal. It was cancelled and your %s stays where it is.", nonEmpty(by, "Your trusted contact"), signal.Dollars(h.AmountCents))
+	if release {
+		h.Status = "released"
+		title = fmt.Sprintf("%s confirmed the withdrawal. %s was released.", nonEmpty(by, "Your trusted contact"), signal.Dollars(h.AmountCents))
+	}
+	if err := p.Store.UpdateHold(h); err != nil {
+		return store.Hold{}, err
+	}
+	rec := p.record(ledger.Entry{UserID: h.UserID, SignalID: h.SignalID, Action: "hold_" + h.Status, Detail: title + " Hold " + h.ID + "."})
+	p.emit(alerts.Event{Kind: alerts.KindRelease, UserID: h.UserID, HoldID: h.ID, AccountName: h.AccountName,
+		AmountCents: h.AmountCents, Title: title, Guardian: by, LedgerSeq: rec.Seq, LedgerHash: rec.Hash})
+	return h, nil
+}
+
+// duress locks everything without telling whoever may be holding the phone.
+// Customer-facing events are suppressed; operations and the trusted contact
+// get the full story on the ops channel.
+func (p *Processor) duress(ctx context.Context, s signal.Signal, pst posture.Posture) (Outcome, error) {
+	ops := OpsChannel(s.UserID)
+	var locked int
+	for _, a := range p.Store.Accounts(s.UserID) {
+		acct, changed := p.Store.LockAccount(s.UserID, a.ID, s.At)
+		if !changed {
+			continue
+		}
+		if err := p.Freezer.Freeze(ctx, s.UserID, acct); err != nil {
+			p.Log.Error("duress freeze failed", "user", s.UserID, "account", a.ID, "err", err)
+			continue
+		}
+		locked++
+	}
+	g := nonEmpty(p.Store.Guardian(s.UserID), "the trusted contact")
+	detail := fmt.Sprintf("Duress PIN: %d accounts locked silently; %s and the response team alerted.", locked, g)
+	rec := p.record(ledger.Entry{UserID: s.UserID, SignalID: s.ID, Action: string(Lockdown), Severity: rules.High.String(),
+		Rules: []string{"duress"}, Detail: detail})
+	e := p.emit(alerts.Event{Kind: alerts.KindLockdown, UserID: ops, SignalID: s.ID, Severity: rules.High,
+		Title: detail, Guardian: g, Posture: pst.Level.String(), LedgerSeq: rec.Seq, LedgerHash: rec.Hash})
+	return Outcome{Signal: s, Findings: []rules.Finding{{Rule: "duress", Severity: rules.High, Reason: detail}}, Posture: pst,
+		Decision: Decision{Action: Lockdown, Explanation: detail, LedgerSeq: rec.Seq, LedgerHash: rec.Hash, Posture: pst.Level.String()},
+		Alerted:  true, Event: &e}, nil
 }
 
 // PanicResult is what the panic button did.
@@ -141,8 +367,19 @@ type PanicResult struct {
 	Case   store.Case      `json:"case"`
 }
 
-// Panic locks every linked account, opens a recovery case and, if the latest
-// alert was a transfer, records it as disputed.
+func lockTitle(a store.Account) string {
+	name := nonEmpty(a.Name, a.ID)
+	switch a.Rail {
+	case "exchange":
+		return name + ": withdrawals frozen."
+	case "wallet":
+		return name + ": risky approvals queued to revoke. One signature confirms it."
+	}
+	return name + " locked."
+}
+
+// Panic locks every linked account, opens a case and, if the latest alert was
+// a bank transfer, records it as disputed.
 func (p *Processor) Panic(ctx context.Context, userID string) (PanicResult, error) {
 	accts := p.Store.Accounts(userID)
 	if len(accts) == 0 {
@@ -157,12 +394,11 @@ func (p *Processor) Panic(ctx context.Context, userID string) (PanicResult, erro
 		if err := p.Freezer.Freeze(ctx, userID, locked); err != nil {
 			p.Log.Error("freeze failed", "user", userID, "account", a.ID, "err", err)
 			p.emit(alerts.Event{Kind: alerts.KindLockdown, UserID: userID, AccountID: a.ID, AccountName: a.Name,
-				Severity: rules.High, Title: nonEmpty(a.Name, a.ID) + " could not be locked automatically. A specialist is calling your bank."})
+				Severity: rules.High, Title: nonEmpty(a.Name, a.ID) + " could not be locked automatically. A specialist is calling the provider."})
 			continue
 		}
 		res.Locked = append(res.Locked, locked)
-		p.emit(alerts.Event{Kind: alerts.KindLockdown, UserID: userID, AccountID: a.ID, AccountName: a.Name,
-			Title: nonEmpty(a.Name, a.ID) + " locked."})
+		p.emit(alerts.Event{Kind: alerts.KindLockdown, UserID: userID, AccountID: a.ID, AccountName: a.Name, Title: lockTitle(locked)})
 	}
 
 	var trigger *alerts.Event
@@ -185,7 +421,9 @@ func (p *Processor) Panic(ctx context.Context, userID string) (PanicResult, erro
 		_ = p.Store.UpdateCase(c)
 	}
 	res.Case = c
-	p.emit(alerts.Event{Kind: alerts.KindCase, UserID: userID, CaseID: c.ID, AmountCents: c.DisputedCents, Title: title})
+	rec := p.record(ledger.Entry{UserID: userID, Action: string(Lockdown), Detail: fmt.Sprintf("Panic button: %d accounts locked. %s", len(res.Locked), title)})
+	p.emit(alerts.Event{Kind: alerts.KindCase, UserID: userID, CaseID: c.ID, AmountCents: c.DisputedCents, Title: title,
+		LedgerSeq: rec.Seq, LedgerHash: rec.Hash})
 	return res, nil
 }
 
@@ -212,8 +450,25 @@ func (p *Processor) Bridge(_ context.Context, userID string, cents int64) (store
 	if c.DisputedCents > 0 {
 		title += fmt.Sprintf(" Repaid when your bank refunds the disputed %s.", signal.Dollars(c.DisputedCents))
 	}
-	p.emit(alerts.Event{Kind: alerts.KindBridge, UserID: userID, CaseID: c.ID, AmountCents: cents, Title: title})
+	rec := p.record(ledger.Entry{UserID: userID, Action: "bridge", Detail: title + " Case " + c.ID + "."})
+	p.emit(alerts.Event{Kind: alerts.KindBridge, UserID: userID, CaseID: c.ID, AmountCents: cents, Title: title,
+		LedgerSeq: rec.Seq, LedgerHash: rec.Hash})
 	return c, nil
+}
+
+// alertTitle names what happened without overstating it.
+func alertTitle(s signal.Signal) string {
+	switch s.Type {
+	case signal.SIMSwap:
+		return "SIM swap on your number: protection raised"
+	case signal.ContactChange:
+		return "Contact details changed: protection raised"
+	case signal.Breach:
+		return "Your login was exposed in a data leak"
+	case signal.DeviceChange, signal.Login:
+		return "Unfamiliar sign-in on " + nonEmpty(s.AccountName, "your account")
+	}
+	return "Threat caught on " + nonEmpty(s.AccountName, "your account")
 }
 
 func nonEmpty(s, alt string) string {

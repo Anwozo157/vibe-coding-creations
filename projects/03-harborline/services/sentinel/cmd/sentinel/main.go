@@ -18,6 +18,7 @@ import (
 	"harborline/sentinel/internal/alerts"
 	"harborline/sentinel/internal/api"
 	"harborline/sentinel/internal/detect"
+	"harborline/sentinel/internal/ledger"
 	"harborline/sentinel/internal/rules"
 	"harborline/sentinel/internal/scoring"
 	"harborline/sentinel/internal/store"
@@ -48,12 +49,22 @@ func main() {
 		os.Exit(2)
 	}
 
+	holdFor, err := time.ParseDuration(env("HOLD_FOR", "24h"))
+	if err != nil || holdFor <= 0 {
+		log.Error("HOLD_FOR must be a positive duration such as 24h", "value", os.Getenv("HOLD_FOR"))
+		os.Exit(2)
+	}
+
 	st := store.NewMemory(500)
 	hub := alerts.NewHub()
+	led := ledger.New()
 	proc := &detect.Processor{Rules: rules.New(rules.DefaultConfig()), Scorer: scorer, Store: st, Pub: hub,
-		Freezer: detect.LogFreezer{Log: log}, Log: log, AlertRisk: alertRisk}
-	srv := &api.Server{Proc: proc, Store: st, Hub: hub, Log: log,
+		Freezer: detect.LogFreezer{Log: log}, Ledger: led, Log: log, AlertRisk: alertRisk, HoldFor: holdFor}
+	srv := &api.Server{Proc: proc, Store: st, Hub: hub, Ledger: led, Log: log, APIKey: os.Getenv("API_KEY"),
 		AllowOrigin: env("ALLOW_ORIGIN", "*"), DemoEnabled: env("DEMO", "on") == "on"}
+	if srv.DemoEnabled && srv.APIKey != "" {
+		log.Warn("demo routes are on while an API key is set; set DEMO=off in production")
+	}
 
 	addr := env("ADDR", ":8080")
 	httpSrv := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -61,7 +72,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
-		log.Info("sentinel listening", "addr", addr, "demo", srv.DemoEnabled)
+		log.Info("sentinel listening", "addr", addr, "demo", srv.DemoEnabled, "auth", srv.APIKey != "", "rules", rules.Version)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server stopped", "err", err)
 			stop()
