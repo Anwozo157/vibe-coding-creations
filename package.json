@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "dev:newconnect": "cd projects/01-newconnect-wireless-showcase && npm run dev",
-    "dev:aethervault": "cd projects/02-aethervault-command-center && npm run dev"
+    "dev:aethervault": "cd projects/02-aethervault-command-center && npm run dev",
+    "dev:harborline": "cd projects/03-harborline/services/sentinel && make demo"
   }
 }

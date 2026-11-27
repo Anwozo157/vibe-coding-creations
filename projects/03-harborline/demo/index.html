@@ -1,0 +1,463 @@
+<meta charset="utf-8">
+<title>Harborline Shield Demo</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;600&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one calm stage (the 3D shield) beside a glass control panel; stacks to one column on phones. Single committed dark look: deep harbour water. */
+:root{
+  --navy:#061226; --deep:#0a1d3d; --sapphire:#2f6fd6; --sky:#8cc4ff;
+  --ink:#eaf2ff; --muted:#93a9c9; --line:rgba(140,196,255,.16);
+  --glass:rgba(20,48,96,.42); --gold:#e8c37c; --amber:#f2ae55;
+  --display:"Sora",ui-sans-serif,system-ui,sans-serif;
+  --body:"Manrope",ui-sans-serif,system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+  color-scheme:dark;
+}
+html,body{background:var(--navy);color:var(--ink)}
+body{font-family:var(--body);font-size:15px;line-height:1.5;
+  background:radial-gradient(1200px 700px at 30% -10%,#123a78 0%,transparent 60%),radial-gradient(900px 600px at 100% 100%,#0b2a5a 0%,transparent 55%),var(--navy);
+  min-height:100vh}
+.wrap{max-width:1240px;margin:0 auto;padding-block:20px 40px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  display:flex;flex-direction:column;gap:20px}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.mark{width:34px;height:38px;flex:none}
+.brand h1{font-family:var(--display);font-weight:400;font-size:1.45rem;letter-spacing:.01em;margin:0}
+.brand p{margin:0;color:var(--muted);font-size:.86rem}
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chip{font-family:var(--mono);font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--sky);
+  border:1px solid var(--line);border-radius:999px;padding:5px 12px;background:rgba(10,29,61,.6);display:inline-flex;align-items:center;gap:7px}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.chip.live{color:#9fe3c0;border-color:rgba(159,227,192,.35)}.chip.live i{background:#9fe3c0;box-shadow:0 0 8px #9fe3c0}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:20px}
+@media (max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.stage{position:relative;height:min(70vh,620px);min-height:380px;border-radius:22px;overflow:hidden;
+  border:1px solid var(--line);background:radial-gradient(circle at 50% 45%,rgba(47,111,214,.22),transparent 65%)}
+.stage canvas{display:block;width:100%;height:100%}
+.overlay{position:absolute;left:0;right:0;bottom:22px;text-align:center;pointer-events:none;
+  font-family:var(--display);font-weight:300;font-size:clamp(1.3rem,3.2vw,2rem);color:var(--gold);
+  opacity:0;transform:translateY(8px);transition:opacity .9s ease,transform .9s ease;text-wrap:balance;padding:0 16px}
+.overlay.show{opacity:1;transform:none}
+.nogl{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);padding:24px;text-align:center}
+.steps{position:absolute;top:16px;left:16px;right:16px;display:flex;flex-wrap:wrap;gap:8px;pointer-events:none}
+.step{font-size:.74rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);
+  padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:rgba(6,18,38,.55);backdrop-filter:blur(8px);transition:all .5s}
+.step.on{color:var(--navy);background:var(--sky);border-color:var(--sky)}
+.step.warn{color:var(--navy);background:var(--amber);border-color:var(--amber)}
+.step.gold{color:var(--navy);background:var(--gold);border-color:var(--gold)}
+.panel{display:flex;flex-direction:column;gap:16px;min-width:0;padding:22px;border-radius:22px;
+  background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(18px)}
+.label{font-size:.72rem;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.total{font-family:var(--display);font-weight:300;font-size:2.4rem;line-height:1.1;font-variant-numeric:tabular-nums;margin-top:4px}
+.sub{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.84rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.sub b{color:var(--ink);font-weight:600}.sub .g{color:var(--gold)}.sub .a{color:var(--amber)}
+.pill{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:.86rem;padding:7px 14px;border-radius:999px;
+  background:rgba(140,196,255,.12);color:var(--sky);align-self:flex-start;transition:all .5s}
+.pill i{width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor}
+.pill.warn{background:rgba(242,174,85,.14);color:var(--amber)}
+.pill.gold{background:rgba(232,195,124,.14);color:var(--gold)}
+.why{border-radius:16px;padding:14px 16px;background:rgba(242,174,85,.08);border:1px solid rgba(242,174,85,.3);display:flex;flex-direction:column;gap:10px}
+.why-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.why-head strong{font-size:.86rem;color:var(--amber)}
+.risk{font-family:var(--mono);font-size:.84rem;font-variant-numeric:tabular-nums}
+.gauge{height:6px;border-radius:999px;background:rgba(140,196,255,.14);overflow:hidden}
+.gauge span{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,var(--sky),var(--amber));transition:width 1.2s cubic-bezier(.2,.8,.2,1)}
+.why ul{margin:0;padding-left:18px;font-size:.84rem;display:flex;flex-direction:column;gap:3px}
+.why small{color:var(--muted);font-size:.74rem;font-family:var(--mono)}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{font:600 .9rem var(--body);color:var(--ink);cursor:pointer;border-radius:14px;padding:12px 14px;
+  border:1px solid var(--line);background:rgba(140,196,255,.08);transition:background .25s,transform .15s,opacity .25s}
+button:hover:not(:disabled){background:rgba(140,196,255,.16)}
+button:active:not(:disabled){transform:scale(.98)}
+button:disabled{opacity:.38;cursor:not-allowed}
+button:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+#play{grid-column:1/-1;background:var(--ink);color:var(--navy);border-color:var(--ink)}
+#play:hover:not(:disabled){background:#fff}
+#panic{grid-column:1/-1;padding:18px;font-size:1.02rem;font-family:var(--display);font-weight:400;letter-spacing:.02em;
+  background:radial-gradient(circle at 50% 0%,rgba(140,196,255,.45),rgba(47,111,214,.35) 60%,rgba(20,48,96,.5));
+  border-color:rgba(140,196,255,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 10px 30px rgba(47,111,214,.25)}
+#panic:not(:disabled){animation:glow 2.4s ease-in-out infinite}
+@keyframes glow{50%{box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 10px 40px rgba(140,196,255,.45)}}
+#bridge{grid-column:1/-1}
+#bridge:not(:disabled){border-color:rgba(232,195,124,.5);color:var(--gold)}
+.feed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-height:260px;overflow:auto}
+.feed li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;font-size:.84rem;line-height:1.4;padding:9px 11px;border-radius:12px;
+  background:rgba(6,18,38,.45);border-left:3px solid var(--sky);animation:in .45s ease both}
+.feed li.warn{border-left-color:var(--amber)}.feed li.gold{border-left-color:var(--gold)}
+.feed time{font-family:var(--mono);font-size:.74rem;color:var(--muted);padding-top:1px}
+@keyframes in{from{opacity:0;transform:translateY(-4px)}}
+.note{font-size:.78rem;color:var(--muted);margin:0}
+.promise{font-family:var(--display);font-weight:300;font-size:1.05rem;color:var(--ink);margin:0;text-wrap:balance}
+.promise span{color:var(--gold)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 34 38" aria-hidden="true"><path d="M17 1 L32 6 V18 C32 28 25 34 17 37 C9 34 2 28 2 18 V6 Z" fill="none" stroke="#8cc4ff" stroke-width="1.6"/><path d="M8 22 Q12.5 18 17 22 T26 22" fill="none" stroke="#e8c37c" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <div><h1>Harborline</h1><p>Your bank wrote a disclaimer. We wrote a promise.</p></div>
+    </div>
+    <div class="chips">
+      <span class="chip" id="mode"><i></i><span id="modeText">Simulation · sample data</span></span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="stage" id="stage" aria-label="3D view of the protection shield and linked accounts">
+      <div class="steps" aria-hidden="true">
+        <span class="step on" id="s1">Watch</span><span class="step" id="s2">Catch</span>
+        <span class="step" id="s3">Lock</span><span class="step" id="s4">Bridge</span>
+      </div>
+      <div class="overlay" id="overlay"></div>
+    </section>
+
+    <aside class="panel">
+      <div>
+        <div class="label">Protected balance</div>
+        <div class="total" id="total">$0.00</div>
+      </div>
+      <div class="sub" id="sub"></div>
+      <span class="pill" id="pill"><i></i><span id="pillText">Watching 4 accounts</span></span>
+      <div class="why" id="why" hidden>
+        <div class="why-head"><strong>Why we flagged it</strong><span class="risk" id="risk">Risk 0.00</span></div>
+        <div class="gauge"><span id="gauge"></span></div>
+        <ul id="reasons"></ul>
+        <small id="model"></small>
+      </div>
+      <div class="actions">
+        <button id="play">Play full demo</button>
+        <button id="attack">Simulate an attack</button>
+        <button id="reset">Reset</button>
+        <button id="panic" disabled>Press panic button</button>
+        <button id="bridge" disabled>Release $2,500 bridge funds</button>
+      </div>
+      <div class="label">Live signals</div>
+      <ul class="feed" id="feed" aria-live="polite"></ul>
+      <p class="promise">If money moves before we can stop it, <span>you still have money tomorrow.</span></p>
+      <p class="note">Harborline sees activity and acts fast, but it cannot block a transfer at another bank. Card freezes, disputes and bridge funds close that gap.</p>
+    </aside>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $ = id => document.getElementById(id);
+const fmt = n => '$' + n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const USER = 'demo';
+const params = new URLSearchParams(location.search);
+const API = (params.get('api') || 'http://localhost:8080').replace(/\/$/,'');
+
+const START = [
+  {id:'acct_checking', name:'Everyday Checking', bank:'First Harbor CU', balance:8420.16},
+  {id:'acct_savings',  name:'High-Yield Savings', bank:'Northbay Bank', balance:23910.00},
+  {id:'acct_visa',     name:'Visa Credit', bank:'Northbay Bank', balance:0, note:'$5,000 limit'},
+  {id:'acct_payroll',  name:'Payroll Deposit', bank:'Employer direct', balance:3260.40}
+];
+let accounts, disputed=0, bridged=0, shownTotal=0, timers=[], phase='idle', clock=0, threatIdx=0, playing=false;
+
+/* ================= panel ================= */
+function protectedTotal(){ return accounts.reduce((s,a)=>s+a.balance,0) + bridged; }
+function renderPanel(){
+  $('sub').innerHTML = `<span><b>${accounts.length}</b> accounts linked</span>` +
+    (disputed?`<span class="a">${fmt(disputed)} in dispute</span>`:'') +
+    (bridged?`<span class="g">${fmt(bridged)} bridge funds</span>`:'');
+}
+function countTo(target){
+  const from=shownTotal, t0=performance.now(), dur=reduced?0:1400;
+  (function step(now){
+    const k=dur?Math.min(1,(now-t0)/dur):1, e=1-Math.pow(1-k,3);
+    shownTotal=from+(target-from)*e; $('total').textContent=fmt(shownTotal);
+    if(k<1) requestAnimationFrame(step);
+  })(t0);
+}
+function setPill(text,kind){ $('pill').className='pill'+(kind?' '+kind:''); $('pillText').textContent=text; }
+function setStep(n,kind){ ['s1','s2','s3','s4'].forEach((id,i)=>{ $(id).className='step'+(i+1===n?' '+(kind||'on'):''); }); }
+function stamp(at){
+  if(at) return new Date(at).toTimeString().slice(0,8);
+  clock+=1+Math.floor(Math.random()*3); return new Date(2026,10,27,2,14,clock).toTimeString().slice(0,8);
+}
+function log(text,kind,at){
+  const li=document.createElement('li'); if(kind) li.className=kind;
+  const t=document.createElement('time'); t.textContent=stamp(at);
+  const s=document.createElement('span'); s.textContent=text;
+  li.append(t,s); $('feed').prepend(li);
+}
+function later(ms,fn){ timers.push(setTimeout(fn,reduced?Math.min(ms,150):ms)); }
+function overlay(text){ const o=$('overlay'); o.textContent=text||''; o.classList.toggle('show',!!text); }
+function setButtons(a,p,b){ $('attack').disabled=!a; $('panic').disabled=!p; $('bridge').disabled=!b; $('play').disabled=playing||!a; }
+
+/* ================= 3D scene ================= */
+const stage=$('stage');
+let renderer=null, scene, camera, shieldMat, ringMat, ripples=[], sparks=[];
+const hasThree = typeof THREE !== 'undefined';
+if(hasThree){ try{ renderer=new THREE.WebGLRenderer({antialias:true,alpha:true}); }catch(e){ renderer=null; } }
+if(!renderer){ const d=document.createElement('div'); d.className='nogl'; d.textContent='The 3D view could not load here. Every control on the right still runs the full demo.'; stage.appendChild(d); }
+
+function tileCanvas(acc){
+  const c=acc.canvas||(acc.canvas=document.createElement('canvas')); c.width=512; c.height=300;
+  const x=c.getContext('2d'); x.clearRect(0,0,512,300);
+  const threat=acc.status==='threat', locked=acc.status==='locked';
+  const r=36; x.beginPath(); x.moveTo(r,6); x.arcTo(506,6,506,294,r); x.arcTo(506,294,6,294,r); x.arcTo(6,294,6,6,r); x.arcTo(6,6,506,6,r); x.closePath();
+  const g=x.createLinearGradient(0,0,512,300); g.addColorStop(0,'rgba(60,110,200,.55)'); g.addColorStop(1,'rgba(10,30,70,.55)');
+  x.fillStyle=g; x.fill(); x.lineWidth=4; x.strokeStyle=threat?'rgba(242,174,85,.95)':locked?'rgba(232,195,124,.7)':'rgba(140,196,255,.5)'; x.stroke();
+  x.fillStyle='#93a9c9'; x.font='500 26px Manrope, sans-serif'; x.fillText(acc.bank,40,70);
+  x.fillStyle='#eaf2ff'; x.font='600 34px Manrope, sans-serif'; x.fillText(acc.name,40,118);
+  x.font='300 52px Sora, sans-serif'; x.fillText(acc.note && !acc.balance ? acc.note : fmt(acc.balance),40,196);
+  x.fillStyle=threat?'#f2ae55':locked?'#e8c37c':'#8cc4ff';
+  x.beginPath(); x.arc(52,250,9,0,Math.PI*2); x.fill();
+  x.font='600 26px Manrope, sans-serif'; x.fillText(threat?'Threat caught':locked?'Locked':'Watching',72,259);
+  if(acc.tex) acc.tex.needsUpdate=true;
+}
+
+function buildScene(){
+  scene=new THREE.Scene();
+  camera=new THREE.PerspectiveCamera(40,1,0.1,100); camera.position.set(0,0.4,9);
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.outputEncoding=THREE.sRGBEncoding;
+  stage.prepend(renderer.domElement);
+  scene.add(new THREE.AmbientLight(0x6f9be0,0.55));
+  const key=new THREE.DirectionalLight(0xcfe4ff,1.1); key.position.set(3,5,6); scene.add(key);
+  const rim=new THREE.PointLight(0x2f6fd6,2.2,30); rim.position.set(-4,-2,-3); scene.add(rim);
+  const warm=new THREE.PointLight(0xe8c37c,0.6,20); warm.position.set(2,-3,4); scene.add(warm);
+
+  const s=new THREE.Shape();
+  s.moveTo(0,1.35); s.bezierCurveTo(.45,1.2,.9,1.12,1.05,1.02); s.lineTo(1.02,.15);
+  s.bezierCurveTo(.98,-.6,.52,-1.08,0,-1.4); s.bezierCurveTo(-.52,-1.08,-.98,-.6,-1.02,.15);
+  s.lineTo(-1.05,1.02); s.bezierCurveTo(-.9,1.12,-.45,1.2,0,1.35);
+  const geo=new THREE.ExtrudeGeometry(s,{depth:.22,bevelEnabled:true,bevelThickness:.12,bevelSize:.1,bevelSegments:8,curveSegments:40});
+  geo.center();
+  shieldMat=new THREE.MeshPhysicalMaterial({color:0x5b93e6,metalness:.15,roughness:.12,clearcoat:1,clearcoatRoughness:.08,
+    transparent:true,opacity:.82,emissive:0x1d56b0,emissiveIntensity:.45});
+  const shield=new THREE.Mesh(geo,shieldMat); shield.name='shield'; scene.add(shield);
+  shield.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo,30),new THREE.LineBasicMaterial({color:0xbfe0ff,transparent:true,opacity:.55})));
+  const wave=new THREE.Shape(); wave.moveTo(-.55,-.1);
+  wave.bezierCurveTo(-.3,.15,-.1,.15,0,-.05); wave.bezierCurveTo(.1,-.25,.3,-.25,.55,-.1);
+  wave.lineTo(.55,-.2); wave.bezierCurveTo(.3,-.35,.1,-.35,0,-.15); wave.bezierCurveTo(-.1,.05,-.3,.05,-.55,-.2); wave.lineTo(-.55,-.1);
+  const em=new THREE.Mesh(new THREE.ShapeGeometry(wave,24),new THREE.MeshBasicMaterial({color:0xe8c37c,transparent:true,opacity:.9}));
+  em.position.z=.24; shield.add(em);
+
+  ringMat=new THREE.MeshBasicMaterial({color:0xe8c37c,transparent:true,opacity:.18});
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(1.75,.012,8,160),ringMat); ring.name='ring'; scene.add(ring);
+  const dome=new THREE.Mesh(new THREE.IcosahedronGeometry(3.1,3),new THREE.MeshBasicMaterial({color:0x8cc4ff,wireframe:true,transparent:true,opacity:.06}));
+  dome.name='dome'; scene.add(dome);
+
+  const pg=new THREE.BufferGeometry(), N=420, pos=new Float32Array(N*3);
+  for(let i=0;i<N;i++){ const r=5+Math.random()*9, t=Math.random()*Math.PI*2, p=Math.acos(2*Math.random()-1);
+    pos[i*3]=r*Math.sin(p)*Math.cos(t); pos[i*3+1]=r*Math.cos(p)*.6; pos[i*3+2]=r*Math.sin(p)*Math.sin(t)-4; }
+  pg.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  const dust=new THREE.Points(pg,new THREE.PointsMaterial({color:0x8cc4ff,size:.035,transparent:true,opacity:.55}));
+  dust.name='dust'; scene.add(dust);
+}
+
+function buildTiles(){
+  accounts.forEach((a,i)=>{
+    tileCanvas(a);
+    if(!renderer) return;
+    a.tex=new THREE.CanvasTexture(a.canvas); a.tex.encoding=THREE.sRGBEncoding; a.tex.anisotropy=4;
+    a.mesh=new THREE.Mesh(new THREE.PlaneGeometry(1.5,.88),new THREE.MeshBasicMaterial({map:a.tex,transparent:true,depthWrite:false}));
+    a.angle=i/accounts.length*Math.PI*2; a.mesh.renderOrder=2;
+    a.bubble=new THREE.Mesh(new THREE.SphereGeometry(.95,40,24),new THREE.MeshBasicMaterial({color:0xf2ae55,transparent:true,opacity:0,depthWrite:false}));
+    a.bubbleTarget=0; a.bubbleColor=new THREE.Color(0xf2ae55);
+    scene.add(a.mesh); scene.add(a.bubble);
+  });
+}
+function clearTiles(){ if(renderer&&accounts) accounts.forEach(a=>{ if(a.mesh){ scene.remove(a.mesh); scene.remove(a.bubble); a.tex.dispose(); } }); }
+
+function addRipple(color,at){
+  if(!renderer) return;
+  const m=new THREE.Mesh(new THREE.RingGeometry(.9,1,96),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.7,side:THREE.DoubleSide,depthWrite:false}));
+  if(at) m.position.copy(at); m.userData.t=0; scene.add(m); ripples.push(m);
+}
+function addSparks(){
+  if(!renderer) return;
+  for(let i=0;i<40;i++){
+    const m=new THREE.Mesh(new THREE.SphereGeometry(.035,8,8),new THREE.MeshBasicMaterial({color:0xe8c37c,transparent:true}));
+    const a=Math.random()*Math.PI*2, r=3.5+Math.random()*2;
+    m.position.set(Math.cos(a)*r,2.5+Math.random()*2,Math.sin(a)*r*.4); m.userData={t:-i*0.04}; scene.add(m); sparks.push(m);
+  }
+}
+
+let mx=0,my=0;
+stage.addEventListener('pointermove',e=>{const r=stage.getBoundingClientRect(); mx=(e.clientX-r.left)/r.width-.5; my=(e.clientY-r.top)/r.height-.5;});
+stage.addEventListener('pointerleave',()=>{mx=0;my=0;});
+function resize(){
+  if(!renderer) return;
+  const w=stage.clientWidth,h=stage.clientHeight; renderer.setSize(w,h,false);
+  camera.aspect=w/h; camera.position.z = w<560 ? 11.5 : 9; camera.updateProjectionMatrix();
+}
+
+let tint, origin, last=performance.now(), t=0;
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000); last=now; t+=dt;
+  const speed=reduced?0:(phase==='locked'||phase==='bridged'?.05:.16);
+  const shield=scene.getObjectByName('shield');
+  shield.scale.setScalar(1+Math.sin(t*1.1)*.025*(reduced?0:1));
+  shield.rotation.y=Math.sin(t*.35)*.28 + mx*.4; shield.rotation.x=Math.sin(t*.27)*.06 + my*.2;
+  tint.cur.lerp(tint.target,.04); shieldMat.emissive.copy(tint.cur); shieldMat.emissiveIntensity=.42+Math.sin(t*1.1)*.1;
+  const ring=scene.getObjectByName('ring'); ring.rotation.z+=dt*.1; ring.rotation.x=Math.PI/2.6;
+  scene.getObjectByName('dome').rotation.y+=dt*.03; scene.getObjectByName('dust').rotation.y+=dt*.01;
+  camera.position.x+=(mx*.8-camera.position.x)*.03; camera.position.y+=(.4-my*.6-camera.position.y)*.03; camera.lookAt(origin);
+  const R=camera.position.z>10?2.6:3.05;
+  accounts.forEach((a,i)=>{
+    if(!a.mesh) return;
+    a.angle+=dt*speed;
+    a.mesh.position.set(Math.cos(a.angle)*R, Math.sin(a.angle*2+i)*.35+(i%2?.33:-.33), Math.sin(a.angle)*R*.55);
+    a.mesh.lookAt(camera.position); a.bubble.position.copy(a.mesh.position);
+    const bm=a.bubble.material; bm.opacity+=(a.bubbleTarget-bm.opacity)*.06; bm.color.lerp(a.bubbleColor,.06);
+    a.bubble.scale.setScalar(1+Math.sin(t*3)*.04*(a.status==='threat'?1:0));
+  });
+  ripples=ripples.filter(r=>{ r.userData.t+=dt; const k=r.userData.t/1.6; r.scale.setScalar(1+k*4.5); r.material.opacity=.7*(1-k); r.lookAt(camera.position);
+    if(k>=1){scene.remove(r); r.geometry.dispose(); r.material.dispose(); return false;} return true; });
+  sparks=sparks.filter(s=>{ s.userData.t+=dt; const k=s.userData.t/1.3; s.visible=k>=0; if(k<0) return true;
+    s.position.lerp(origin,.06); s.material.opacity=1-Math.max(0,k-.6)*2.5;
+    if(k>=1){scene.remove(s); s.geometry.dispose(); s.material.dispose(); return false;} return true; });
+  renderer.render(scene,camera);
+  requestAnimationFrame(frame);
+}
+
+/* ================= story (shared by both engines) ================= */
+const idxOf = id => Math.max(0, accounts.findIndex(a=>a.id===id));
+const ui = {
+  reset(){
+    clearTiles(); accounts=START.map(a=>Object.assign({status:'safe'},a));
+    disputed=0; bridged=0; phase='idle'; clock=0; threatIdx=0; $('feed').innerHTML=''; $('why').hidden=true; $('gauge').style.width='0';
+    buildTiles(); if(renderer){ tint.target.set(0x1d56b0); ringMat.opacity=.18; }
+    overlay(''); setPill('Watching 4 accounts'); setStep(1); setButtons(true,false,false);
+    renderPanel(); countTo(protectedTotal());
+  },
+  signal(text,warn,at){ log(text,warn?'warn':'',at); },
+  attackStarted(){ phase='attack'; setButtons(false,false,false); setStep(2,'warn'); },
+  threat(accountId,risk,reasons,model,title,at){
+    const i=idxOf(accountId), a=accounts[i]; threatIdx=i;
+    a.status='threat'; tileCanvas(a);
+    if(renderer){ a.bubbleTarget=.22; a.bubbleColor.set(0xf2ae55); tint.target.set(0x6b4a1a); addRipple(0xf2ae55,a.mesh.position); }
+    setPill(title,'warn');
+    $('why').hidden=false; $('risk').textContent='Risk '+risk.toFixed(2);
+    const ul=$('reasons'); ul.innerHTML=''; reasons.forEach(r=>{ const li=document.createElement('li'); li.textContent=r; ul.append(li); });
+    $('model').textContent='Scored by '+model+' · alert sent in under 3 seconds';
+    requestAnimationFrame(()=>{ $('gauge').style.width=Math.round(risk*100)+'%'; });
+    log('Alert: '+title+'. Risk '+risk.toFixed(2)+'.','warn',at);
+    setButtons(false,true,false);
+  },
+  panicStarted(){
+    phase='locked'; setButtons(false,false,false); setStep(3); if(renderer){ tint.target.set(0x1d56b0); addRipple(0x8cc4ff); }
+  },
+  lock(accountId,text,at){
+    const a=accounts[idxOf(accountId)]; a.status='locked'; tileCanvas(a);
+    if(renderer){ a.bubbleTarget=.16; a.bubbleColor.set(0x8cc4ff); addRipple(0x8cc4ff,a.mesh.position); }
+    log(text,'',at);
+  },
+  caseOpened(text,cents,at){
+    if(cents){ const a=accounts[threatIdx]; a.balance=+(a.balance-cents/100).toFixed(2); disputed=cents/100; tileCanvas(a); }
+    renderPanel(); countTo(protectedTotal()); log(text,'',at);
+    setPill('All accounts locked'); overlay("You're protected."); setButtons(false,false,true);
+  },
+  bridgeStarted(){ phase='bridged'; setButtons(false,false,false); setStep(4,'gold'); overlay(''); if(renderer){ addSparks(); ringMat.opacity=.65; tint.target.set(0x5a4214); } },
+  bridged(cents,text,at){
+    bridged=cents/100; renderPanel(); countTo(protectedTotal());
+    if(renderer){ addRipple(0xe8c37c); tint.target.set(0x1d56b0); }
+    log(text,'gold',at); setPill('Bridge funds available','gold'); overlay('You still have money tomorrow.');
+    setButtons(false,false,false); $('reset').focus({preventScroll:true});
+  }
+};
+
+/* ---- Engine 1: built-in simulation (mirrors what Sentinel sends) ---- */
+const sim = {
+  name:'sim',
+  reset(){ timers.forEach(clearTimeout); timers=[]; ui.reset();
+    START.forEach(a=>ui.signal('Sign-in to '+a.name+', Hyattsville, MD.'));
+    ui.signal('Dark-web scan: no new leaks for your email or phone.'); },
+  attack(){ ui.attackStarted();
+    ui.signal('New device signed in to Everyday Checking: Windows laptop, Phoenix, AZ.',true);
+    later(1100,()=>ui.signal('Your mobile carrier reports a SIM swap request on your number.',true));
+    later(1300,()=>log('Heads up: SIM swap on your number. Account takeovers often start this way.','warn'));
+    later(2200,()=>ui.signal('Transfer of $4,850.00 to a new payee (J. Doe, Zelle) started from Everyday Checking.',true));
+    later(2500,()=>ui.threat('acct_checking',0.98,[
+      '$4,850.00 transfer moments after a new device signed in',
+      'Transfer moments after a SIM swap on your number',
+      '$4,850.00 to a payee you have never paid before'],'Sentinel rules engine','Threat caught on Everyday Checking'));
+  },
+  panic(){ ui.panicStarted();
+    START.forEach((a,i)=>later(450+i*450,()=>ui.lock(a.id,a.name+' locked.')));
+    later(450+START.length*450+250,()=>ui.caseOpened('Case HL-20417 opened. Dispute for $4,850.00 filed with your bank under Regulation E.',485000));
+  },
+  bridge(){ ui.bridgeStarted();
+    later(1300,()=>ui.bridged(250000,'Bridge funds of $2,500.00 sent to your Harborline card. Available now. Repaid when your bank refunds the disputed $4,850.00.'));
+  }
+};
+
+/* ---- Engine 2: the real Go service (Sentinel) over Server-Sent Events ---- */
+const live = {
+  name:'live', es:null,
+  async call(path,body){
+    const r=await fetch(API+path,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+    if(!r.ok){ const e=await r.json().catch(()=>({error:r.statusText})); throw new Error(e.error||r.statusText); }
+    return r.json();
+  },
+  connect(){
+    return new Promise((resolve,reject)=>{
+      const es=new EventSource(API+'/v1/users/'+USER+'/stream'); this.es=es;
+      const fail=setTimeout(()=>{ es.close(); reject(new Error('timeout')); },2500);
+      es.onopen=()=>{ clearTimeout(fail); resolve(); };
+      es.onerror=()=>{ if(es.readyState===EventSource.CLOSED){ clearTimeout(fail); reject(new Error('closed')); } };
+      // The engine answers in milliseconds; pace the visuals so people can follow them.
+      const pace={lockdown:450,case:350,bridge:1200};
+      let q=Promise.resolve();
+      const on=(k,fn)=>es.addEventListener(k,m=>{ const e=JSON.parse(m.data);
+        q=q.then(()=>new Promise(r=>setTimeout(()=>{ try{ fn(e); }finally{ r(); } },reduced?0:(pace[k]||0)))); });
+      on('signal',e=>ui.signal(e.title,e.severity==='medium'||e.severity==='high'||e.severity==='low',e.at));
+      on('alert',e=>{ if(e.severity==='high' && e.amount_cents) ui.threat(e.account_id,e.risk,e.reasons||[],'Sentinel (Go)',e.title,e.at);
+                      else log(e.title,'warn',e.at); });
+      on('lockdown',e=>ui.lock(e.account_id,e.title,e.at));
+      on('case',e=>ui.caseOpened(e.title,e.amount_cents||0,e.at));
+      on('bridge',e=>ui.bridged(e.amount_cents,e.title,e.at));
+    });
+  },
+  async reset(){ ui.reset(); await this.call('/v1/demo/'+USER+'/reset'); },
+  async attack(){ ui.attackStarted(); await this.call('/v1/demo/'+USER+'/attack'); },
+  async panic(){ ui.panicStarted(); await this.call('/v1/users/'+USER+'/panic'); },
+  async bridge(){ ui.bridgeStarted(); await this.call('/v1/users/'+USER+'/bridge',{amount_cents:250000}); }
+};
+
+let engine=sim;
+async function run(step){
+  try{ await engine[step](); }
+  catch(err){ log('Live engine error: '+err.message+'. Switching to the built-in simulation.','warn'); useSim(); sim.reset(); }
+}
+function useSim(){ if(live.es) live.es.close(); engine=sim; $('mode').className='chip'; $('modeText').textContent='Simulation · sample data'; }
+
+$('attack').onclick=()=>run('attack');
+$('panic').onclick=()=>run('panic');
+$('bridge').onclick=()=>run('bridge');
+$('reset').onclick=()=>{ playing=false; run('reset'); };
+$('play').onclick=async()=>{
+  playing=true; await run('reset');
+  const wait=ms=>new Promise(r=>later(ms,r));
+  const until=(pred,ms)=>new Promise(r=>{ const t0=Date.now(); (function poll(){ if(!playing||pred()||Date.now()-t0>ms) return r(); setTimeout(poll,120); })(); });
+  await wait(900); if(!playing) return; run('attack');
+  await until(()=>!$('panic').disabled,8000); await wait(2600); if(!playing) return; run('panic');
+  await until(()=>!$('bridge').disabled,8000); await wait(2400); if(!playing) return; run('bridge');
+  await wait(1500); playing=false;
+};
+
+/* ================= boot ================= */
+if(renderer){
+  tint={cur:new THREE.Color(0x1d56b0),target:new THREE.Color(0x1d56b0)}; origin=new THREE.Vector3(0,0,0);
+  buildScene(); new ResizeObserver(resize).observe(stage);
+}
+sim.reset();
+if(renderer){ resize(); requestAnimationFrame(frame); }
+if(document.fonts && document.fonts.ready) document.fonts.ready.then(()=>accounts.forEach(tileCanvas));
+
+if(params.has('live')){
+  live.connect().then(()=>{
+    engine=live; $('mode').className='chip live'; $('modeText').textContent='Live · Sentinel engine';
+    $('attack').textContent='Start attack (live)'; return live.reset();
+  }).catch(()=>{ useSim(); log('Could not reach Sentinel at '+API+'. Running the built-in simulation.','warn'); });
+}
+})();
+</script>
