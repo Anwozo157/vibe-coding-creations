@@ -11,7 +11,7 @@ A portfolio hub of modern, AI-assisted "vibe coding" applications, interactive d
 | :---: | :--- | :--- | :--- |
 | **01** | **[NewConnect Wireless Showcase](./projects/01-newconnect-wireless-showcase)** | React 18, Tailwind CSS, Lucide, Vite | Carrier-grade fixed-wireless & mmWave hardware catalog (Siklu, Ubiquiti, Mimosa) with deep technical specs. |
 | **02** | **[AetherVault Command Center](./projects/02-aethervault-command-center)** | React, TypeScript, Framer Motion, Tailwind, Vite | Cybernetic Disaster Recovery HUD with live telemetry tickers, RPO/RTO streaming, and multi-stage failover simulation. |
-| **03** | **[Harborline](./projects/03-harborline)** | Go, Three.js, Server-Sent Events, Docker | Financial identity protection: real-time takeover detection engine plus a 3D "protection you can see" investor demo. |
+| **03** | **[Harborline](./projects/03-harborline)** | Go, Three.js, Server-Sent Events, SHA-256 ledger | Cross-rail protection for bank, exchange and wallet: takeover detection, pre-sign crypto blocking, scam holds, tamper-evident audit, 3D demo. |
 
 ---
 
@@ -46,7 +46,9 @@ A high-tech cybernetic Disaster Recovery simulation HUD and telemetry command ce
 *Your bank wrote a disclaimer. We wrote a promise.* A backup plan for the backup plan when bank accounts get hacked.
 - **Sentinel (Go):** Real-time detection engine. Rules catch account-takeover patterns (new device + large transfer, SIM swap + transfer, payment velocity), score risk with a model-or-heuristic fallback, and stream alerts live.
 - **Panic Button & Bridge Funds:** One call locks every linked account, opens a case, files the dispute and sends capped emergency funds.
-- **3D Demo:** A breathing glass shield with orbiting accounts. It runs standalone or live against Sentinel, and has a one-click full demo for presentations.
+- **Digital Assets:** Blocks drainer signatures before signing (decoded into plain English), catches look-alike addresses, and pauses bank → exchange → new-wallet cash-outs for a trusted contact.
+- **Enterprise Controls:** One threat level across rails, silent duress lockdown, API-key auth, and a SHA-256 hash-chained decision ledger with a verify endpoint.
+- **3D Demo:** Three stories (account takeover, wallet drain, scam in progress), with money visibly flowing and freezing mid-flight. Runs standalone or live against Sentinel.
 - **Run Locally:**
   ```bash
   cd projects/03-harborline/services/sentinel
