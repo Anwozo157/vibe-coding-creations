@@ -40,8 +40,13 @@ func main() {
 
 	var scorer scoring.Scorer = scoring.Heuristic{}
 	if u := os.Getenv("SCORER_URL"); u != "" {
-		scorer = scoring.Fallback{Primary: scoring.NewHTTP(u, 300*time.Millisecond), Secondary: scoring.Heuristic{}, Log: log}
-		log.Info("using model scorer with heuristic fallback", "url", u)
+		timeout, err := time.ParseDuration(env("SCORER_TIMEOUT", "300ms"))
+		if err != nil || timeout <= 0 {
+			log.Error("SCORER_TIMEOUT must be a positive duration such as 300ms", "value", os.Getenv("SCORER_TIMEOUT"))
+			os.Exit(2)
+		}
+		scorer = scoring.Fallback{Primary: scoring.NewHTTP(u, timeout), Secondary: scoring.Heuristic{}, Log: log}
+		log.Info("using model scorer with heuristic fallback", "url", u, "timeout", timeout)
 	}
 	alertRisk, err := strconv.ParseFloat(env("ALERT_RISK", "0.7"), 64)
 	if err != nil {

@@ -8,6 +8,7 @@ Harborline is a "backup plan for the backup plan" for everyday people whose mone
 | --- | --- |
 | **Demo** | [`demo/index.html`](./demo/index.html): 3D shield with three stories: account takeover, wallet drain, scam in progress |
 | **Detection engine** | [`services/sentinel`](./services/sentinel): Go service with cross-rail rules, threat level, crypto decoder, holds, duress lockdown and a hash-chained decision ledger |
+| **Risk model** | [`services/scorer`](./services/scorer): Python gradient-boosted model, calibrated, with plain-English reason codes. [Model card](./services/scorer/MODEL_CARD.md) |
 | **Digital-asset strategy** | [`docs/DIGITAL_ASSETS.md`](./docs/DIGITAL_ASSETS.md): competitors, what nobody else does, decision policy, honest limits |
 | **API contract** | [`services/sentinel/docs/API.md`](./services/sentinel/docs/API.md) |
 | **Build prompts** | [`docs/BUILD_PROMPT.md`](./docs/BUILD_PROMPT.md) |
@@ -35,7 +36,7 @@ make demo          # starts Sentinel on :8080 and serves the page on :5173
 # open http://localhost:5173/?live=1
 ```
 
-The header chip turns green and reads **Live · Sentinel engine**. Every decision, risk score, reason and ledger hash now comes from the Go service. If Sentinel is not running, the page says so and falls back to the built-in simulation, so a presentation never stalls.
+`make demo` also starts the risk model when scikit-learn is installed. The header chip turns green and reads **Live · Sentinel engine**. Every decision, rule, risk score, model reason and ledger hash now comes from the running services. If Sentinel is not running, the page says so and falls back to the built-in simulation, so a presentation never stalls.
 
 **Presenting:** pick a story at the top or play all three (about a minute). Talking points for each:
 
@@ -55,7 +56,7 @@ flowchart LR
   C[Carrier + breach feeds] --> I
   I[Ingest] --> P[Threat level<br/>one per customer]
   P --> R[Rules engine<br/>cross-rail, explainable]
-  R --> S[Scorer<br/>Python model, Go fallback]
+  R --> S[Risk model hl-gbm-1.0<br/>Python, Go fallback]
   S --> D{Decide}
   D -->|block| BL[Stopped before it happens]
   D -->|hold| H[Cooling-off + trusted contact]
@@ -73,6 +74,7 @@ flowchart LR
 | **`rules`** | 22 explainable rules, versioned (`2026.11-r2`) | Instant, and every decision has reasons a customer or examiner can read |
 | **`chain`** | Wallet-request decoder and look-alike check | Turns hex into a sentence people understand |
 | **`ledger`** | Append-only SHA-256 chain of every decision | Audit and model-risk teams can prove nothing was changed |
+| **`services/scorer`** | Calibrated gradient-boosted trees with "what if" reason codes | An independent second opinion: when model and rules agree, Sentinel escalates; the model alone only warns |
 | **Server-Sent Events** | Live feed to the app | One-way, plain HTTP, reconnects automatically |
 | **Interfaces** | `Store`, `Publisher`, `Freezer`, `Scorer` | In-memory today; PostgreSQL, Redis, Kafka and provider adapters slot in without touching the pipeline |
 | **Three.js** (demo) | Shield, orbiting accounts, money flows | Same engine React Three Fiber uses in the production app |
@@ -90,10 +92,13 @@ flowchart LR
 - [x] Phase 2: Go detection core: rules, scoring with fallback, alert stream, panic, bridge
 - [x] Phase 2c: digital assets: cross-rail rules, threat level, decoder, poisoning check, holds, duress, ledger, precheck API, API key auth
 - [ ] Phase 2b: PostgreSQL, Redis and Kafka adapters
-- [ ] Phase 3: Python scoring service (FastAPI + XGBoost)
+- [x] Phase 3: risk model: calibrated gradient boosting, reason codes, quality gates, model card, end-to-end test ([prompt and review](./docs/prompts/PHASE_3_SCORING.md))
+- [ ] Phase 3b: contract-reputation feed (closes the model's main gap, see the model card)
 - [ ] Phase 4: customer app and wallet extension
 - [ ] Phase 5: response-team command centre
 
 ```bash
-cd services/sentinel && make test   # 68 test cases, race detector on
+cd services/sentinel && make test   # Go: 70 test cases, race detector on
+cd services/scorer && make test     # Python: 24 tests
+scripts/e2e.sh                      # both services together, all three stories, then model-down fallback
 ```

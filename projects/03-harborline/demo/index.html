@@ -100,6 +100,12 @@ header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-betw
 .guard time{margin-left:auto;font-family:var(--mono);font-size:.78rem;color:var(--muted);font-variant-numeric:tabular-nums}
 @keyframes pulse{50%{opacity:.35}}
 .card small.meta{color:var(--muted);font-size:.74rem;font-family:var(--mono)}
+.sublabel{font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.model{display:flex;flex-direction:column;gap:7px;padding:10px 12px;border-radius:10px;background:rgba(6,18,38,.55)}
+.model-head{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline}
+.model-head code{font-family:var(--mono);font-size:.74rem;color:var(--sky)}
+.card .factors{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.factors li{font-size:.78rem;padding:4px 9px;border-radius:999px;background:rgba(140,196,255,.1);border:1px solid rgba(140,196,255,.22)}
 
 .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 button{font:600 .9rem var(--body);color:var(--ink);cursor:pointer;border-radius:14px;padding:12px 14px;
@@ -176,7 +182,12 @@ button:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
           <p id="addrNote"></p>
         </div>
         <div class="guard" id="guard" hidden><span class="dot"></span><span id="guardText"></span><time id="guardClock"></time></div>
+        <span class="sublabel" id="rulesLabel">Rules that fired</span>
         <ul id="reasons"></ul>
+        <div class="model" id="model" hidden>
+          <div class="model-head"><span class="sublabel">Independent model agrees</span><code id="modelName"></code></div>
+          <ul class="factors" id="factors"></ul>
+        </div>
         <small class="meta" id="meta"></small>
       </div>
 
@@ -336,6 +347,10 @@ function showCard(o){
   $('guard').hidden=!o.guardian; $('guard').className='guard';
   if(o.guardian){ $('guardText').textContent='Waiting for '+o.guardian+' to confirm'; startGuardClock(); }
   const ul=$('reasons'); ul.innerHTML=''; (o.reasons||[]).forEach(r=>{ const li=document.createElement('li'); li.textContent=r; ul.append(li); });
+  $('rulesLabel').hidden=!(o.reasons||[]).length;
+  const f=o.factors||[]; $('model').hidden=!o.model;
+  $('modelName').textContent=o.model?o.model+(o.model.startsWith('heuristic')?' (model offline, backup scorer)':''):'';
+  const fl=$('factors'); fl.innerHTML=''; f.forEach(x=>{ const li=document.createElement('li'); li.textContent=x; fl.append(li); });
   $('meta').textContent=o.meta||'';
 }
 function startGuardClock(){
@@ -527,11 +542,11 @@ const ui = {
   started(){ phase='running'; setButtons(false,false,false); },
   posture(level,text){ setLevel(level,text); if(story==='wallet') setStep(2,'warn'); },
   /* takeover */
-  threat(accountId,risk,reasons,model,title,at){
+  threat(accountId,risk,reasons,model,title,at,factors){
     const a=tile(accountId); threatIdx=accounts.indexOf(a); setStep(2,'warn');
     setStatus(a,'threat',.22,0xf2ae55); if(renderer){ tint.target.set(0x6b4a1a); addRipple(0xf2ae55,a.mesh.position); }
     setPill(title,'warn');
-    showCard({title:'Why we flagged it',risk,reasons,meta:'Scored by '+model+' · alert sent in under 3 seconds'});
+    showCard({title:'Why we flagged it',risk,reasons,model,factors,meta:'Alert sent in under 3 seconds'});
     log('Alert: '+title+'. Risk '+risk.toFixed(2)+'.','warn',at);
     setButtons(false,true,false);
   },
@@ -559,12 +574,12 @@ const ui = {
     saved+=(e.amount_cents||0)/100; renderPanel();
     setStep(3,'on');
     if(e.look_alike_of){
-      showCard({kind:'block',title:'Blocked: look-alike address',risk:e.risk,to:e.to_address,lookAlike:e.look_alike_of,reasons:e.reasons,
+      showCard({kind:'block',title:'Blocked: look-alike address',risk:e.risk,to:e.to_address,lookAlike:e.look_alike_of,reasons:e.reasons,model:e.model,factors:e.factors,
         meta:'Ledger entry #'+(e.ledger_seq||'—')+' · threat level '+(e.posture||'—')});
       log('Blocked: '+short(e.to_address)+' only imitates your saved wallet. Nothing was sent.','ok',at);
       setPill('Look-alike address blocked','ok'); overlay('Stopped before it started.'); finish();
     } else {
-      showCard({kind:'block',title:'Blocked before signing',risk:e.risk,intent:e.intent,reasons:(e.reasons||[]).filter(r=>r!==e.intent),
+      showCard({kind:'block',title:'Blocked before signing',risk:e.risk,intent:e.intent,reasons:(e.reasons||[]).filter(r=>r!==e.intent),model:e.model,factors:e.factors,
         meta:'Ledger entry #'+(e.ledger_seq||'—')+' · threat level '+(e.posture||'—')});
       log('Blocked before signing. Nothing left the wallet.','ok',at);
       setPill('Drainer signature blocked','ok');
@@ -575,7 +590,7 @@ const ui = {
     setStatus(a,'held',.22,0xe8c37c); flowState('cashout','held',0xe8c37c);
     if(renderer){ addRipple(0xe8c37c,a.mesh.position); tint.target.set(0x5a4214); }
     setStep(3,'gold');
-    showCard({kind:'hold',title:'Why we paused it',risk:e.risk,reasons:e.reasons,guardian:e.guardian||GUARDIAN,
+    showCard({kind:'hold',title:'Why we paused it',risk:e.risk,reasons:e.reasons,guardian:e.guardian||GUARDIAN,model:e.model,factors:e.factors,
       meta:'Hold '+(e.hold_id||'')+' · ledger entry #'+(e.ledger_seq||'—')});
     log('Paused: '+fmt((e.amount_cents||0)/100)+' withdrawal held. '+(e.guardian||GUARDIAN)+' was asked to confirm.','gold',at);
     setPill('Paused: possible scam in progress','gold');
@@ -606,10 +621,11 @@ const sim = {
     later(1100,()=>{ ui.signal('Your mobile carrier reports a SIM swap request on your number.',true); simRecord('alert','sim swap');
       ui.posture('elevated','Protection raised across all your accounts: SIM swap on your number.'); });
     later(2200,()=>{ ui.signal('Transfer of $4,850.00 to a new payee (J. Doe, Zelle) started from Everyday Checking.',true); simRecord('alert','transfer flagged');
-      ui.threat('acct_checking',0.98,[
+      ui.threat('acct_checking',0.96,[
         '$4,850.00 transfer moments after a new device signed in',
         'Transfer moments after a SIM swap on your number',
-        '$4,850.00 to a payee you have never paid before'],'Sentinel rules engine','Threat caught on Everyday Checking'); });
+        '$4,850.00 to a payee you have never paid before'],'hl-gbm-1.0','Threat caught on Everyday Checking',undefined,
+        ['Payee you have never paid','SIM swap on your number in the last hour','Large amount ($4,850)']); });
   },
   panic(){ ui.panicStarted();
     START.forEach((a,i)=>later(420+i*420,()=>ui.lock(a.id, a.id==='acct_exchange'?a.name+': withdrawals frozen.':a.id==='acct_wallet'?a.name+': risky approvals queued to revoke. One signature confirms it.':a.name+' locked.')));
@@ -622,11 +638,13 @@ const sim = {
     ui.signal('Your email and a password were found in a new data leak.',true); simRecord('alert','breach');
     ui.posture('elevated','Protection raised across all your accounts: your login appeared in a data leak.');
     later(1300,()=>{ ui.signal('claim-eth-rewards.xyz asked Self-Custody Wallet to sign a permit2 request.',true); ui.incoming('acct_wallet','drain'); });
-    later(2300,()=>{ simRecord('block','drainer signature'); ui.block({account_id:'acct_wallet',risk:0.75,posture:'elevated',ledger_seq:simSeq,amount_cents:1825000,
+    later(2300,()=>{ simRecord('block','drainer signature'); ui.block({account_id:'acct_wallet',risk:0.98,posture:'elevated',ledger_seq:simSeq,amount_cents:1825000,model:'hl-gbm-1.0',
+      factors:['Your login was exposed in a data leak this week','Contract you have never approved before','Request could take your whole token balance'],
       intent:'Lets 0x3f9A…c4e1 take ALL of your USDC, now or later, without asking you again. It costs nothing to sign, which is why scammers like it.',
       reasons:['Protection raised across all your accounts: your login appeared in a data leak.']}); });
     later(4700,()=>{ ui.signal('Withdrawal of $6,200.00 in USDC from Crypto Exchange to 0x7a3F…9c21.',true); ui.outgoing('acct_exchange','poison',.42); });
-    later(5600,()=>{ simRecord('block','address poisoning'); ui.block({account_id:'acct_exchange',risk:0.75,posture:'elevated',ledger_seq:simSeq,amount_cents:620000,
+    later(5600,()=>{ simRecord('block','address poisoning'); ui.block({account_id:'acct_exchange',risk:0.99,posture:'elevated',ledger_seq:simSeq,amount_cents:620000,model:'hl-gbm-1.0',
+      factors:['Address imitates one you saved','Your login was exposed in a data leak this week'],
       to_address:POISON,look_alike_of:SAVED,
       reasons:['0x7a3F…9c21 only looks like your saved address 0x7a3F…9c21. They match at the start and end, but 29 characters in the middle are different.']}); });
   },
@@ -634,7 +652,8 @@ const sim = {
     ui.signal('Transfer of $9,800.00 to your exchange account (Crypto Exchange) started from Everyday Checking.'); simRecord('allow','bank to exchange');
     ui.move('acct_checking','acct_exchange','fund');
     later(1500,()=>{ ui.signal('Withdrawal of $9,800.00 in USDT from Crypto Exchange to 0xB41c…7e55.',true); ui.outgoing('acct_exchange','cashout',.45); });
-    later(2300,()=>{ simRecord('hold','cash-out chain'); ui.hold({account_id:'acct_exchange',risk:0.86,amount_cents:980000,guardian:GUARDIAN,hold_id:'HOLD-3101',ledger_seq:simSeq,
+    later(2300,()=>{ simRecord('hold','cash-out chain'); ui.hold({account_id:'acct_exchange',risk:0.96,amount_cents:980000,guardian:GUARDIAN,hold_id:'HOLD-3101',ledger_seq:simSeq,model:'hl-gbm-1.0',
+      factors:['Address you have never sent to','Money arrived from your bank and is going straight out','Large amount ($9,800)'],
       reasons:['$9,800.00 moved bank → exchange → a wallet you have never used, moments after the bank transfer. Investment and impersonation scams cash out exactly this way.',
                '$9,800.00 to an address you have never sent to before']}); });
     later(6500,()=>{ simRecord('hold_cancelled','guardian declined'); ui.release({title:'Maria N. declined the withdrawal. It was cancelled and your $9,800.00 stays where it is.',amount_cents:980000}); });
@@ -669,7 +688,7 @@ const live = {
         live.verify();
       });
       on('posture',e=>ui.posture(e.posture,e.title));
-      on('alert',e=>{ if(e.severity==='high' && e.amount_cents) ui.threat(e.account_id,e.risk,e.reasons||[],'Sentinel (Go)',e.title,e.at); else log(e.title,'warn',e.at); });
+      on('alert',e=>{ if(e.severity==='high' && e.amount_cents) ui.threat(e.account_id,e.risk,e.reasons||[],e.model,e.title,e.at,e.factors||[]); else log(e.title,'warn',e.at); });
       on('block',e=>ui.block(e,e.at));
       on('hold',e=>ui.hold(e,e.at));
       on('release',e=>ui.release(e,e.at));

@@ -151,3 +151,54 @@ func TestEveryDecisionIsInTheLedger(t *testing.T) {
 		t.Fatalf("ledger entry should carry the rules version and action: %+v", head)
 	}
 }
+
+// stubModel answers like the Python scorer would.
+type stubModel struct {
+	risk  float64
+	label string
+	got   scoring.Input
+}
+
+func (m *stubModel) Score(_ context.Context, in scoring.Input) (scoring.Result, error) {
+	m.got = in
+	return scoring.Result{Risk: m.risk, Model: "hl-gbm-1.0", Top: []string{"x"},
+		Factors: []scoring.Factor{{Name: "x", Label: m.label, Impact: 1}}}, nil
+}
+
+func TestModelAloneWarnsButNeverBlocks(t *testing.T) {
+	r := newRig(t)
+	m := &stubModel{risk: 0.93, label: "Money arrived from your bank and is going straight out"}
+	r.p.Scorer = m
+	// A small send to the saved address: no rule fires, but the model is worried.
+	out := r.step(t, 0, signal.Signal{Type: signal.CryptoWithdrawal, AmountCents: 5_000, Asset: "ETH", ToAddress: saved})
+	if out.Decision.Action != Warn || !rules.Has(out.Findings, "model_risk") {
+		t.Fatalf("model alone should warn with its own reason, got %s %+v", out.Decision.Action, out.Findings)
+	}
+	if out.Event == nil || out.Event.Model != "hl-gbm-1.0" || out.Event.Factors[0] != m.label {
+		t.Fatalf("event should name the model and its reason: %+v", out.Event)
+	}
+	if len(m.got.SavedAddresses) != 1 || m.got.SavedAddresses[0] != saved {
+		t.Fatalf("scorer should receive the saved addresses, got %v", m.got.SavedAddresses)
+	}
+	head, _ := r.led.Head()
+	if head.Model != "hl-gbm-1.0" {
+		t.Fatalf("ledger should record which model scored it, got %q", head.Model)
+	}
+}
+
+func TestModelAgreeingWithARuleEscalates(t *testing.T) {
+	r := newRig(t)
+	r.p.Scorer = &stubModel{risk: 0.91, label: "Address you have never sent to"}
+	// A medium rule (new address) plus a worried model becomes high: paused, not just warned.
+	out := r.step(t, 0, signal.Signal{Type: signal.CryptoWithdrawal, AmountCents: 150_000, Asset: "ETH", ToAddress: stranger})
+	if out.Decision.Action != Hold {
+		t.Fatalf("rule + model agreement should pause it, got %s", out.Decision.Action)
+	}
+	// A calm model leaves the same medium rule at a warning.
+	r2 := newRig(t)
+	r2.p.Scorer = &stubModel{risk: 0.03}
+	out = r2.step(t, 0, signal.Signal{Type: signal.CryptoWithdrawal, AmountCents: 150_000, Asset: "ETH", ToAddress: stranger})
+	if out.Decision.Action != Warn {
+		t.Fatalf("a calm model should leave it as a warning, got %s", out.Decision.Action)
+	}
+}

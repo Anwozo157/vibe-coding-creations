@@ -45,6 +45,8 @@ type Event struct {
 	ToAddress   string         `json:"to_address,omitempty"`    // destination being checked
 	LookAlikeOf string         `json:"look_alike_of,omitempty"` // saved address it imitates
 	Guardian    string         `json:"guardian,omitempty"`
+	Model       string         `json:"model,omitempty"`   // which scorer rated it
+	Factors     []string       `json:"factors,omitempty"` // the model's own reasons, independent of the rules
 	LedgerSeq   int64          `json:"ledger_seq,omitempty"`
 	LedgerHash  string         `json:"ledger_hash,omitempty"`
 	At          time.Time      `json:"at"`

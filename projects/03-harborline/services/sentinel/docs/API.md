@@ -100,7 +100,7 @@ Each SSE message has `event: <kind>` and `data: <Event JSON>`.
 | `release` | Hold answered | `title` says released or cancelled |
 | `lockdown`, `case`, `bridge` | Panic button flow | `case_id`, `amount_cents` |
 
-Decision events carry `ledger_seq` and `ledger_hash`. During a duress lockdown nothing is sent to the customer's stream; events go to the `ops:{user}` stream for the response team. A comment ping is sent every 15 s.
+Decision events carry `ledger_seq` and `ledger_hash`, plus `model` (which scorer rated it) and `factors` (the model's own reasons, independent of the rules). During a duress lockdown nothing is sent to the customer's stream; events go to the `ops:{user}` stream for the response team. A comment ping is sent every 15 s.
 
 ## Rules (fast path)
 
@@ -116,6 +116,7 @@ Decision events carry `ledger_seq` and `ledger_hash`. During a duress lockdown n
 | `drainer_signature` | Unlimited permit/permit2/approve, collection-wide NFT approval, or EIP-7702 delegation | High |
 | `duress` | Duress PIN entered | High |
 | `posture_escalation` | A medium finding on a money move while the threat level is raised | High |
+| `model_risk` | No rule fired, but the risk model rates a money move 0.70 or more (reason text carries the model's own reasons) | Medium |
 | `large_new_payee` | $2,500 or more to a never-paid payee | Medium |
 | `crypto_atm_payment` | $500 or more into a crypto ATM | Medium |
 | `new_address_withdrawal` | $1,000 or more to a never-used address | Medium |
@@ -140,9 +141,14 @@ Decision events carry `ledger_seq` and `ledger_hash`. During a duress lockdown n
 | --- | --- | --- |
 | `ADDR` | `:8080` | Listen address |
 | `API_KEY` | empty | When set, every `/v1` route needs `Authorization: Bearer <key>` (streams may use `?key=`) |
-| `SCORER_URL` | empty | Python model service; empty uses the built-in heuristic |
+| `SCORER_URL` | empty | Risk model service (`services/scorer`); empty uses the built-in heuristic |
+| `SCORER_TIMEOUT` | `300ms` | How long to wait for the model before falling back to the heuristic |
 | `ALERT_RISK` | `0.7` | Score that raises an alert on its own |
 | `HOLD_FOR` | `24h` | Cooling-off length for holds |
 | `ALLOW_ORIGIN` | `*` | CORS origin for the browser app; set to your domain in production |
 | `DEMO` | `on` | Set to `off` in production to remove `/v1/demo/*` |
 | `LOG_LEVEL` | `info` | `debug` logs every request |
+
+## Risk model contract
+
+Sentinel calls `POST {SCORER_URL}/score` for every signal with `{"signal", "history", "findings", "saved_addresses"}` and expects `{"risk": 0–1, "top_factors": [...], "factors": [{"name", "label", "impact"}], "model": "..."}`. A response without `model`, or a risk outside 0–1, counts as a failure. On any failure or timeout Sentinel scores with `heuristic-v1` and logs a warning. See `services/scorer/README.md` for how the score feeds decisions.

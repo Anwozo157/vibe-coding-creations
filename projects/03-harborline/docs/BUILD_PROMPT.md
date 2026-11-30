@@ -50,9 +50,9 @@ Honest limit: an outside app can see money move but cannot block a transfer at a
 
 > In Go, create a service `sentinel` that consumes events from a Kafka topic `signals` (types: login, device_change, sim_swap, contact_change, transfer, breach). Implement a rules engine with these starting rules: new device + transfer > $1,000 within 60 minutes = high; SIM swap or contact change within 24 hours before any transfer = high; breach of a linked email = medium. For high-risk events, call the Python scoring API at `/score`, write the event and score to PostgreSQL, publish to Redis channel `alerts:{user_id}`, and expose a WebSocket at `/ws` that streams alerts to the app. Include unit tests for each rule, structured logging, and a Dockerfile. Explain each package and why it was chosen.
 
-## Phase 3 prompt — Python scoring service
+## Phase 3 prompt: Python scoring service (built)
 
-> In Python with FastAPI, build `/score`, which takes an event plus the user's last 30 days of signals and returns a 0–1 risk score with the top three contributing features. Start with a simple XGBoost model trained on synthetic data, with a script to generate that data and a clear path to retrain on real cases.
+Superseded by the reviewed prompt in [`prompts/PHASE_3_SCORING.md`](./prompts/PHASE_3_SCORING.md), which records what the review changed and why (no FastAPI/XGBoost dependency, no rule flags as features, saved addresses sent to the model, no committed pickles, over-escalation gates).
 
 ## Phase 4 prompt — Customer app
 

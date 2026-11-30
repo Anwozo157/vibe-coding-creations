@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"harborline/sentinel/internal/alerts"
@@ -186,12 +187,24 @@ func (p *Processor) Process(ctx context.Context, s signal.Signal) (Outcome, erro
 		findings = append([]rules.Finding{{Rule: "posture_escalation", Severity: rules.High, Reason: after.Describe()}}, findings...)
 	}
 
-	score, err := p.Scorer.Score(ctx, s, history, findings)
+	score, err := p.Scorer.Score(ctx, scoring.Input{Signal: s, History: history, Findings: findings, SavedAddresses: saved})
 	if err != nil {
 		return Outcome{}, fmt.Errorf("score: %w", err)
 	}
+	// The model is a second opinion. When it agrees with a rule, the finding
+	// becomes high. When it is worried and no rule fired, the customer is
+	// warned with the model's own reasons, but nothing is blocked on the model alone.
+	ruleFired := len(findings) > 0
+	if !ruleFired && movesMoney && score.Risk >= p.AlertRisk {
+		why := "Our risk model rates this unusual"
+		if labels := score.Labels(); len(labels) > 0 {
+			why += ": " + strings.Join(labels, "; ")
+		}
+		findings = append(findings, rules.Finding{Rule: "model_risk", Severity: rules.Medium,
+			Reason: fmt.Sprintf("%s (risk %.2f).", why, score.Risk)})
+	}
 	sev := rules.Highest(findings)
-	if sev < rules.High && score.Risk >= p.AlertRisk && len(findings) > 0 {
+	if sev < rules.High && score.Risk >= p.AlertRisk && ruleFired {
 		sev = rules.High
 	}
 
@@ -250,7 +263,7 @@ func (p *Processor) Process(ctx context.Context, s signal.Signal) (Outcome, erro
 		SignalID: s.ID, Severity: sev, Risk: score.Risk, Title: title, Reasons: reasons(findings),
 		AmountCents: s.AmountCents, HoldID: d.HoldID, Intent: d.Intent, ToAddress: s.ToAddress,
 		LookAlikeOf: d.LookAlikeOf, Guardian: p.Store.Guardian(s.UserID), Posture: d.Posture,
-		LedgerSeq: rec.Seq, LedgerHash: rec.Hash})
+		Model: score.Model, Factors: score.Labels(), LedgerSeq: rec.Seq, LedgerHash: rec.Hash})
 	out.Alerted, out.Event = true, &e
 	p.Log.Info("decision", "user", s.UserID, "action", d.Action, "severity", sev.String(), "risk", score.Risk, "rules", ruleNames(findings))
 	return out, nil
